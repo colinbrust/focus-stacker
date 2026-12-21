@@ -1,4 +1,5 @@
 """FastAPI application: serves the frontend and the /api routes."""
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -6,11 +7,21 @@ from fastapi.responses import FileResponse, JSONResponse
 from serial import SerialException
 
 from .motor import BadReplyError, NotConnectedError
-from .routes import router
+from .programs import ProgramFileError, ProgramNotFoundError
+from .routes import motor, router, runner
+from .runner import ProgramRejectedError, ProgramRunningError
 
 INDEX = Path(__file__).parent / "static" / "index.html"
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    if runner.cancel():  # don't leave a program's move going after the server exits
+        motor.send("X")
+
+
+app = FastAPI(lifespan=lifespan)
 app.include_router(router)
 
 
@@ -28,6 +39,22 @@ def bad_reply(request: Request, exc: BadReplyError):
 def serial_error(request: Request, exc: SerialException):
     """Port missing, busy, no permission, or unplugged while in use."""
     return JSONResponse({"detail": f"Serial port error: {exc}"}, status_code=503)
+
+
+@app.exception_handler(ProgramRunningError)
+@app.exception_handler(ProgramRejectedError)
+def program_conflict(request: Request, exc: Exception):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.exception_handler(ProgramNotFoundError)
+def program_not_found(request: Request, exc: ProgramNotFoundError):
+    return JSONResponse({"detail": str(exc)}, status_code=404)
+
+
+@app.exception_handler(ProgramFileError)
+def program_file_error(request: Request, exc: ProgramFileError):
+    return JSONResponse({"detail": str(exc)}, status_code=500)
 
 
 @app.get("/")

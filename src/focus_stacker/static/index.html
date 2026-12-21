@@ -15,11 +15,12 @@
   .pill.on { background:var(--green); color:#04210f; }
   button { font:inherit; color:var(--text); background:#2c323a; border:1px solid var(--line); border-radius:8px;
            padding:8px 14px; cursor:pointer; touch-action:manipulation; user-select:none; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
   button:hover { background:#353c45; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#04182e; font-weight:600; }
   button.danger { background:var(--red); border-color:var(--red); color:#fff; font-weight:700; }
   button.big { padding:14px 22px; font-size:18px; }
-  input[type=number], input[type=text] { font:inherit; color:var(--text); background:#15181c; border:1px solid var(--line);
+  input[type=number], input[type=text], select { font:inherit; color:var(--text); background:#15181c; border:1px solid var(--line);
            border-radius:6px; padding:7px 9px; width:100%; }
   main { display:grid; grid-template-columns: 1fr 280px; gap:16px; padding:16px; max-width:1100px; margin:auto; }
   @media (max-width:820px){ main { grid-template-columns:1fr; } }
@@ -66,6 +67,7 @@
     <div class="tabs">
       <button class="active" data-tab="position">Position</button>
       <button data-tab="velocity">Velocity</button>
+      <button data-tab="program">Program</button>
       <button data-tab="terminal">Terminal</button>
       <button data-tab="info">Motor Info</button>
     </div>
@@ -123,6 +125,30 @@
       <p style="color:var(--dim);font-size:13px">Velocity mode ignores the software limits. Keep a hand near S.</p>
     </div>
 
+    <!-- PROGRAM -->
+    <div class="tab" id="tab-program">
+      <div class="row" style="margin-bottom:12px">
+        <select id="progList" style="flex:1"></select>
+        <button id="progDelete">Delete</button>
+      </div>
+      <div class="grid">
+        <div><label>Name</label><input id="progName" type="text" maxlength="60"></div>
+        <div><label>Start position (counts)</label><input id="progStart" type="number" value="0"></div>
+        <div><label>Stop position (counts)</label><input id="progStop" type="number" value="1000"></div>
+        <div><label>Velocity (RPM)</label><input id="progVel" type="number" step="any" min="0.01" value="50"></div>
+        <div><label>Acceleration (rev/s²)</label><input id="progAcc" type="number" step="any" value="10"></div>
+        <div><label>Start a run every (seconds)</label><input id="progInterval" type="number" step="any" min="0" value="60"></div>
+        <div><label>Keep going for (minutes)</label><input id="progDuration" type="number" step="any" value="10"></div>
+      </div>
+      <p id="progHint" style="color:var(--dim);font-size:13px"></p>
+      <div class="row">
+        <button id="progSave">Save</button>
+        <button class="primary big" id="progRun">Save &amp; run</button>
+        <button class="big" data-act="stop">Stop (X)</button>
+      </div>
+      <p id="progStatus" style="font-weight:600"></p>
+    </div>
+
     <!-- TERMINAL -->
     <div class="tab" id="tab-terminal">
       <div id="term"></div>
@@ -152,12 +178,15 @@ const $ = id => document.getElementById(id);
 const S_FIELDS = ["velocity","fast_velocity","accel","left_limit","right_limit"];
 let connected = false, settings = null, lastTarget = null, errPath = null;
 
-async function api(path, body) {
+async function api(path, body, method = "POST") {
   try {
     const r = await fetch("/api/" + path, body === undefined ? {} :
-      {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+      {method, headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.detail || r.statusText || "HTTP " + r.status);
+    if (!r.ok) {
+      const d = Array.isArray(j.detail) ? j.detail.map(x => `${x.loc.at(-1)}: ${x.msg}`).join("; ") : j.detail;
+      throw new Error(d || r.statusText || "HTTP " + r.status);
+    }
     // Background polling must not wipe an error caused by a user action
     if (path !== "status" || errPath === "status") { $("err").textContent = ""; errPath = null; }
     return j;
@@ -174,6 +203,7 @@ async function startMotion(path, body, saveSettings = true) {
   pending.add(m);
   try {
     if (saveSettings) fillSettings(await api("settings", readSettings()));
+    if (typeof path === "function") path = await path();  // work to finish before the motion is sent
     if (m.cancelled) return;
     m.request = api(path, body);
     return await m.request;
@@ -212,6 +242,7 @@ async function poll() {
     const s = await api("status");
     $("port").textContent = s.port;
     connected = s.connected;
+    showProgram(s.program);
     $("online").textContent = connected ? "Online" : "Offline";
     $("online").classList.toggle("on", connected);
     $("connBtn").textContent = connected ? "Disconnect" : "Connect";
@@ -236,6 +267,7 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".tabs button, .tab").forEach(x => x.classList.remove("active"));
   b.classList.add("active"); $("tab-" + b.dataset.tab).classList.add("active");
   if (b.dataset.tab === "info") loadInfo();
+  if (b.dataset.tab === "program") loadPrograms($("progName").value);
 });
 
 $("applyBtn").onclick = () => api("settings", readSettings()).then(fillSettings);
@@ -262,6 +294,77 @@ document.querySelectorAll(".jog").forEach(b => {
 });
 
 $("vGo").onclick = () => startMotion("velocity", {rpm: Number($("vRpm").value), accel: Number($("vAcc").value)}, false);
+
+// Programs
+let programs = [];
+const PROG_FIELDS = {progName:"name", progStart:"start", progStop:"stop", progVel:"velocity", progAcc:"accel",
+                     progInterval:"interval_s", progDuration:"duration_s"};
+const MOTION_BTNS = ".jog, #goBtn, #toLeft, #toRight, #toZero, #vGo, #sendBtn, #progRun, [data-act=zero], [data-act=clear]";
+
+function readProgram() {
+  const p = {};
+  for (const [id, k] of Object.entries(PROG_FIELDS)) p[k] = k === "name" ? $(id).value.trim() : $(id).valueAsNumber;
+  p.duration_s *= 60;
+  return p;
+}
+
+function fillProgram(p) {
+  for (const [id, k] of Object.entries(PROG_FIELDS)) $(id).value = k === "duration_s" ? p[k] / 60 : p[k];
+  progHint();
+}
+
+function duration(s) {
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return (h ? h + "h " : "") + (h || m ? m + "m " : "") + s % 60 + "s";
+}
+
+function progHint() {
+  const p = readProgram(), rps = p.velocity / 60;
+  const run = 2 * (Math.abs(p.stop - p.start) / 2000 / rps + rps / p.accel);  // to start and back, 2000 counts/rev
+  if (!isFinite(run) || !(p.duration_s > 0) || !(p.interval_s >= 0)) { $("progHint").textContent = ""; return; }
+  const every = Math.max(run, p.interval_s);
+  $("progHint").textContent = `Each run goes to start, then to stop: about ${duration(run)}. About ${Math.ceil(p.duration_s / every)} run(s) in total.`
+    + (p.interval_s && run > p.interval_s ? " A run takes longer than the interval, so runs will go back to back." : "");
+}
+
+async function loadPrograms(selected) {
+  programs = await api("programs");
+  $("progList").replaceChildren(new Option(programs.length ? "Load a saved program…" : "No saved programs", ""),
+    ...programs.map(p => new Option(p.name, p.name)));
+  $("progList").value = programs.some(p => p.name === selected) ? selected : "";
+}
+
+async function saveProgram() {
+  const p = await api("programs", readProgram());
+  await loadPrograms(p.name);
+  return p;
+}
+
+function showProgram(s) {
+  const running = s.state === "running";
+  document.querySelectorAll(MOTION_BTNS).forEach(b => b.disabled = running);
+  let t = "";
+  if (s.state !== "idle") {
+    t = `${s.name}: ${running ? s.phase : s.state}` + (s.message ? ` (${s.message})` : "")
+      + ` · ${s.runs} run(s) done · ${duration(s.elapsed_s)}`
+      + (s.next_run_in_s != null ? ` · next in ${duration(s.next_run_in_s)}` : "");
+  }
+  $("progStatus").textContent = t;
+  $("progStatus").style.color = s.state === "error" ? "var(--red)" : "";
+}
+
+Object.keys(PROG_FIELDS).forEach(id => $(id).oninput = progHint);
+$("progList").onchange = () => { const p = programs.find(p => p.name === $("progList").value); if (p) fillProgram(p); };
+$("progSave").onclick = saveProgram;
+$("progRun").onclick = () => startMotion(async () => "programs/" + encodeURIComponent((await saveProgram()).name) + "/start", {}, false);
+$("progDelete").onclick = async () => {
+  const name = $("progList").value;
+  if (!name || !confirm(`Delete program "${name}"?`)) return;
+  await api("programs/" + encodeURIComponent(name), {}, "DELETE");
+  await loadPrograms();
+};
+progHint();
 
 function termLog(t) { $("term").textContent += t + "\n"; $("term").scrollTop = 1e9; }
 $("sendBtn").onclick = async () => {
