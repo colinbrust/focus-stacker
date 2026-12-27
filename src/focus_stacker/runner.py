@@ -198,15 +198,24 @@ class ProgramRunner:
                 self.poll(m, cancelled)
 
     def _find_limits(self, rpm: float, accel: float, cancelled: threading.Event) -> str:
-        low = self._drive_to_stop(-1, rpm, accel, "seeking motor end", cancelled)
+        """The motor end limit becomes 0 and the far end limit a positive count."""
+        self._drive_to_stop(-1, rpm, accel, "seeking motor end", cancelled)
+        low = -LIMIT_MARGIN
+        with self.lock:
+            if cancelled.is_set():
+                raise Cancelled
+            # Resting on the motor-end stop: number from here, so the limit just inside it is 0
+            self.slider.motor.send(f"O={low}")
+            self.slider.settings["left_limit"] = 0
         high = self._drive_to_stop(1, rpm, accel, "seeking far end", cancelled)
         if high - low <= 2 * LIMIT_MARGIN:
-            raise RuntimeError(f"Hard stops found only {high - low} counts apart ({low} and {high}). "
-                               "Limits not changed.")
-        left, right = low + LIMIT_MARGIN, high - LIMIT_MARGIN
-        self.slider.settings.update(left_limit=left, right_limit=right)
+            raise RuntimeError(f"Hard stops found only {high - low} counts apart. The motor end limit is "
+                               "now 0; the far end limit was not changed.")
+        right = high - LIMIT_MARGIN
+        self.slider.settings.update(left_limit=0, right_limit=right)
         self.move(self.slider.motor, right, rpm, accel, "backing off", cancelled, motor_may_be_off=True)
-        return f"Hard stops at {low} and {high}. Limits set to {left} and {right}."
+        return (f"Limits set to 0 and {right}. The hard stops are at {low} and {high}, "
+                f"{high - low} counts apart.")
 
     def _drive_to_stop(self, direction: int, rpm: float, accel: float, phase: str,
                        cancelled: threading.Event) -> int:

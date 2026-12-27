@@ -59,12 +59,15 @@ refused. A bar under the header shows its progress.
 Finds the hard stops at each end of the rail. It drives toward the motor end at **Velocity**
 in velocity mode, ignoring the software limits. When the position has moved less than a
 quarter of the planned distance over the last 0.1 s, it treats that as the stop and turns
-the motor off (`OFF`) so it stops pushing. Then it does the same toward the far end, sets the
-software limits 200 counts inside each stop, and moves to the far end limit.
+the motor off (`OFF`) so it stops pushing. Resting on that stop, it renumbers the position (`O=-200`)
+so the motor end limit, 200 counts inside the stop, is **0**. Then it does the same toward the far
+end, sets the far end limit 200 counts inside that stop (a positive number: the rail length less
+400), and moves to it. Positions saved before Find Limits (shot forms, programs) use the old numbering.
 
 - Velocity must be at most 60 RPM. Velocity and acceleration together must cover at least
   10 counts in the first 0.1 s, which means at least about 3 RPM and 1 rev/s².
-- Stop, S, OFF or Disconnect cancels it, and the limits stay as they were.
+- Stop, S, OFF or Disconnect cancels it. Stopped before reaching the motor end, nothing changes;
+  after it, the numbering has changed and the motor end limit is 0, but the far end limit hasn't.
 - It ends with an error and does not move again if the motor faults, or if position reads
   take longer than 0.25 s, because then it could not see a stall in time.
 - The simulator has hard stops at −4000 and 6000.

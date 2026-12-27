@@ -70,11 +70,15 @@ def test_finds_both_stops_and_sets_limits(client, motor):
     wait_for(lambda: not routes.runner.running)
     s = routes.runner.status()
     assert s["state"] == "finished", s
-    left, right = STOPS[0] + LIMIT_MARGIN, STOPS[1] - LIMIT_MARGIN
-    assert (routes.settings["left_limit"], routes.settings["right_limit"]) == (left, right)
-    assert s["message"] == f"Hard stops at {STOPS[0]} and {STOPS[1]}. Limits set to {left} and {right}."
+    # Renumbered at the motor end: the limit there is 0, the far one the length less both margins
+    length = STOPS[1] - STOPS[0]
+    right = length - 2 * LIMIT_MARGIN
+    assert (routes.settings["left_limit"], routes.settings["right_limit"]) == (0, right)
+    assert s["message"] == (f"Limits set to 0 and {right}. The hard stops are at {-LIMIT_MARGIN} and "
+                            f"{right + LIMIT_MARGIN}, {length} counts apart.")
+    assert motor.stops == (-LIMIT_MARGIN, right + LIMIT_MARGIN)
     assert abs(motor.pos - right) <= 50  # backed off the far stop
-    assert motor.commands().count("OFF") == 2
+    assert motor.commands().count("OFF") == 2 and f"O={-LIMIT_MARGIN}" in motor.commands()
     # Turned off soon after position stopped changing: 0.1 s window plus the time between reads
     assert len(motor.pushed_s) == 2 and max(motor.pushed_s) < 0.25, motor.pushed_s
 
@@ -99,6 +103,26 @@ def test_stop_cancels_without_changing_limits(client, motor):
     assert routes.settings["left_limit"] == -100000
 
 
+def test_motor_end_already_positive(client, motor):
+    """However the motor was numbered before, the motor end comes out as 0."""
+    motor.pos = motor.target = 50000
+    motor.stops = (49000, 51500)
+    client.post("/api/find-limits", json={})
+    wait_for(lambda: not routes.runner.running)
+    assert (routes.settings["left_limit"], routes.settings["right_limit"]) == (0, 2100)
+
+
+def test_broken_limits_do_not_matter(client, motor):
+    """Limits reversed and the carriage far outside them: it still just drives to each stop."""
+    routes.settings.update(left_limit=-2000, right_limit=-9000)
+    motor.pos = motor.target = -30000
+    motor.stops = (-31000, -28500)
+    client.post("/api/find-limits", json={})
+    wait_for(lambda: not routes.runner.running)
+    assert routes.runner.state == "finished", routes.runner.status()
+    assert (routes.settings["left_limit"], routes.settings["right_limit"]) == (0, 2100)
+
+
 def test_fault_ends_without_another_move(client, motor):
     client.post("/api/find-limits", json={})
     wait_for(lambda: motor.pos < -100)
@@ -114,7 +138,7 @@ def test_stops_too_close_together(client, motor, monkeypatch):
     client.post("/api/find-limits", json={})
     wait_for(lambda: not routes.runner.running)
     assert routes.runner.state == "error" and "only 200 counts apart" in routes.runner.message
-    assert routes.settings["left_limit"] == -100000
+    assert (routes.settings["left_limit"], routes.settings["right_limit"]) == (0, 100000)
 
 
 def test_manual_commands_refused_while_finding(client, motor):

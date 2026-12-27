@@ -62,8 +62,12 @@ class SimMotor:
             self.target = int(self.pos)
             self.vel = 0
             self.on = c != "OFF"
-        elif c == "O=0":
-            self.pos = self.target = 0
+        elif c.startswith("O="):  # renumber: the current position becomes this
+            shift = int(c[2:]) - self.pos
+            self.pos += shift
+            self.target += shift
+            if self.stops:
+                self.stops = (self.stops[0] + shift, self.stops[1] + shift)
         elif c == "RSP":
             self.buf += b"SIM/440C\r"
 
