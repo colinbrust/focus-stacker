@@ -11,13 +11,14 @@ Without hardware (simulated motor):
 
     SM_PORT=sim uv run uvicorn focus_stacker.app:app --reload
 
-Then open http://127.0.0.1:8000 and click **Connect**.
+Then open http://127.0.0.1:8000 and click **Connect** for each motor.
 
 With a motor, reachable from other devices on the network:
 
     SM_PORT=/dev/ttyUSB0 uv run uvicorn focus_stacker.app:app --host 0.0.0.0 --port 8000
 
 Then open `http://<pi-ip>:8000`. On a Mac the port looks like `/dev/tty.usbserial-XXXX`.
+On the Pi, add `FS_HARDWARE=gpio` to drive the camera pins; without it they are only logged.
 The API has no authentication, so only do this on a network you trust.
 
 ## TODO before running on the real motor
@@ -42,9 +43,39 @@ This app never sets that limit, so it relies on whatever the motor has.
 
 Reference: [vendor addendum for firmware 4.40](https://www2.keck.hawaii.edu/realpublic/inst/nirc2/technical/animatics_manual.pdf), section 1.6.
 
+## GUI
+
+- **Motor Setup**: **Slider** (speeds, limits, jogging, moves, **Find Limits**) and **Rotator**
+  (speeds, counts per turn, jogging, going to an angle, stepping).
+- **Shot Setup**: **Shoot-Move-Shoot** (Sony photos) and **Continuous** (RED recording). See below.
+- **More**: Velocity mode, Terminal (raw commands) and Motor Info, for either motor.
+
+The header connects each motor separately. **S** and **OFF** act on every connected motor, and so does
+every Stop button. While a job runs (Find Limits, a shot or a program), commands to both motors are
+refused. A bar under the header shows its progress.
+
+## Find Limits
+
+Finds the hard stops at each end of the rail. It drives toward the motor end at **Velocity**
+in velocity mode, ignoring the software limits. When the position has moved less than a
+quarter of the planned distance over the last 0.1 s, it treats that as the stop and turns
+the motor off (`OFF`) so it stops pushing. Then it does the same toward the far end, sets the
+software limits 200 counts inside each stop, and moves to the far end limit.
+
+- Velocity must be at most 60 RPM. Velocity and acceleration together must cover at least
+  10 counts in the first 0.1 s, which means at least about 3 RPM and 1 rev/s².
+- Stop, S, OFF or Disconnect cancels it, and the limits stay as they were.
+- It ends with an error and does not move again if the motor faults, or if position reads
+  take longer than 0.25 s, because then it could not see a stall in time.
+- The simulator has hard stops at −4000 and 6000.
+
+Not tested on hardware yet. Check how long the motor keeps pushing after it reaches each
+stop, and that the first read after `G` no longer shows "Motor (Drive) Off".
+
 ## Programs
 
-The **Program** tab saves and runs repeated moves. Every `interval_s` seconds a run goes to
+Programs save and run repeated moves. They have no tab in the GUI at the moment; use the
+API (`/api/programs`). Every `interval_s` seconds a run goes to
 `start`, then to `stop`. If a run takes longer than the interval, the next one follows
 immediately. No new run begins after `duration_s`, but a run in progress is completed.
 
@@ -69,30 +100,74 @@ Positions are in encoder counts (2000 per revolution), velocity in RPM, accelera
 - It runs on the server, so closing the browser does not stop it. Restarting the server does,
   and it does not resume.
 
+## Shot Setup
+
+Both modes repeat a slider pass once for each rotator division, turning the subject between passes.
+With **1 pass** the rotator isn't used and doesn't need to be connected. Turns are rounded from the
+starting angle, so rounding errors don't add up. **Finish the revolution** turns on to where it began.
+**Each pass: alternates direction** runs every other pass from Stop to Start, so the slider doesn't
+return between passes.
+
+Slider distances can be entered in counts, motor revolutions or mm. mm only works once **Travel per rev**
+is set under Motor Setup → Slider. **Here** copies the slider's current position, and ⏮/⏭ copy a limit.
+The summary under each form updates as you type and shows the photo count, time and any problem. The
+forms are remembered in the browser.
+
+### Shoot-move-shoot
+
+At each position: move, wait **Settle**, half-press, shutter, release, wait **Wait after photo**. The
+positions are either every **Step** from Start (plus Stop if the last step falls short and the box is
+ticked) or **Photos per pass** spread evenly from Start to Stop. The Sony is fired the same way as in
+photo-synthesizer: the focus relay closes for **Half-press**, then the shutter relay for **Shutter held**,
+then both open again, even if something failed. **Test shot** takes one photo.
+
+### Continuous
+
+The RED should record only while the slider moves at constant speed. So each pass starts far enough
+before Start, and ends far enough after Stop, for the slider to reach full speed and stop again:
+`speed² / (2 × acceleration)`, plus **Record before / after**, plus 0.1 s at full speed. Recording starts
+when the slider passes Start minus the pre-roll and stops when it passes Stop plus the post-roll. That
+is checked about every 50 ms, so the trigger can be up to one reading late. The summary shows the whole
+run, which must fit inside the slider limits. The speed can be given in RPM or as how long Start to Stop
+should take. If the job ends for any reason (Stop, a fault, an error), recording is stopped.
+
+### Not tested on hardware yet
+
+- **Rotator**: everything. It's expected as a second SmartMotor at address 2 on the same RS-232 chain
+  as the slider (set `SM_ROTATOR_PORT` if it has its own adapter). Chained motors need their addresses
+  set (`SADDR`) and echo configured, as the Animatics manual describes. Set **Counts per turn** to
+  2000 × the gear ratio.
+- **Sony**: the relay pins are photo-synthesizer's camera_1 (focus GPIO 14, active low; shutter GPIO 15,
+  active high). GPIO 14 and 15 are also the Pi's UART pins, which is fine while the motors use a USB
+  serial adapter. photo-synthesizer and this app can't both drive the same pins on one Pi.
+- **RED**: started and stopped by one GPIO line (GPIO 23) into the camera's GPI, through a suitable
+  interface (opto-isolator or relay; check the camera's input voltage). With `FS_RED_TRIGGER=toggle`
+  (the default), each 0.2 s pulse starts or stops recording, so set the camera's GPI to record toggle.
+  In toggle mode the app can't see whether the camera actually started, so a missed pulse leaves it
+  inverted. Check the camera's tally on the first passes. `hold` keeps the line on while recording.
+  Use **Test record start/stop** first. Network control (RED's RCP2) isn't built.
+- Pins are simulated (only logged) unless `FS_HARDWARE=gpio`.
+
 ## Configuration
 
 | Variable  | Default        | Meaning                                |
 |-----------|----------------|----------------------------------------|
-| `SM_PORT` | `/dev/ttyUSB0` | Serial port, or `sim` for no hardware  |
+| `SM_PORT` | `/dev/ttyUSB0` | Slider serial port, or `sim` for no hardware |
 | `SM_BAUD` | `9600`         | Baud rate                              |
-| `SM_ADDR` | `1`            | Motor address                          |
+| `SM_ADDR` | `1`            | Slider motor address                   |
+| `SM_ROTATOR_PORT` | same as `SM_PORT` | Rotator serial port, or `sim` |
+| `SM_ROTATOR_BAUD` | same as `SM_BAUD` | |
+| `SM_ROTATOR_ADDR` | `2`     | Rotator motor address                  |
 | `SM_PROGRAMS` | `programs.json` | Where programs are saved          |
+| `FS_HARDWARE` | `dummy`    | `gpio` to drive the camera pins (on the Pi) |
+| `FS_SONY_FOCUS_GPIO` | `14` | Sony half-press relay (BCM number)    |
+| `FS_SONY_FOCUS_ACTIVE_HIGH` | `0` | `1` if that relay switches on when the pin is high |
+| `FS_SONY_SHUTTER_GPIO` | `15` | Sony shutter relay                  |
+| `FS_SONY_SHUTTER_ACTIVE_HIGH` | `1` |                                 |
+| `FS_RED_GPIO` | `23`       | RED record trigger                     |
+| `FS_RED_ACTIVE_HIGH` | `1` |                                        |
+| `FS_RED_TRIGGER` | `toggle` | `toggle` (pulse starts/stops) or `hold` (on while recording) |
+| `FS_RED_PULSE_S` | `0.2`   | Pulse length in toggle mode            |
 
-## Tests
-
-    uv run pytest
-
-## Layout
-
-| Path (in `src/focus_stacker/`) | Contents                                        |
-|--------------------------------|-------------------------------------------------|
-| `app.py`                       | FastAPI app, error handling, serves the frontend |
-| `routes.py`                    | `/api` endpoints                                |
-| `schemas.py`                   | Request bodies                                  |
-| `motor.py`                     | Serial connection                               |
-| `programs.py`                  | Saves programs as JSON                          |
-| `runner.py`                    | Runs a program in the background                |
-| `simulator.py`                 | Fake motor                                      |
-| `protocol.py`                  | Unit conversions and status bits                |
-| `config.py`                    | Environment variables                           |
-| `static/index.html`            | Frontend                                        |
+With `SM_PORT=sim` both motors are simulated: the slider has hard stops at −4000 and 6000, and the
+rotator turns freely.

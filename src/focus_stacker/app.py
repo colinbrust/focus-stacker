@@ -8,8 +8,9 @@ from serial import SerialException
 
 from .motor import BadReplyError, NotConnectedError
 from .programs import ProgramFileError, ProgramNotFoundError
-from .routes import motor, router, runner
+from .routes import AXES, red, router, runner, sony
 from .runner import ProgramRejectedError, ProgramRunningError
+from .shots import PlanError
 
 INDEX = Path(__file__).parent / "static" / "index.html"
 
@@ -17,8 +18,15 @@ INDEX = Path(__file__).parent / "static" / "index.html"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     yield
-    if runner.cancel():  # don't leave a program's move going after the server exits
-        motor.send("X")
+    if runner.cancel():  # don't leave a job's move going after the server exits
+        for axis in AXES:
+            if axis.motor.connected:
+                try:
+                    axis.motor.send("X")
+                except Exception:
+                    pass
+    red.close()  # stops recording if it was
+    sony.close()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -45,6 +53,11 @@ def serial_error(request: Request, exc: SerialException):
 @app.exception_handler(ProgramRejectedError)
 def program_conflict(request: Request, exc: Exception):
     return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.exception_handler(PlanError)
+def plan_error(request: Request, exc: PlanError):
+    return JSONResponse({"detail": str(exc)}, status_code=422)
 
 
 @app.exception_handler(ProgramNotFoundError)

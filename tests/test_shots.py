@@ -1,0 +1,214 @@
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from focus_stacker import routes
+from focus_stacker.app import app
+from focus_stacker.camera import DummyLine, RedRecorder, SonyCamera
+from focus_stacker.schemas import RotatorPlan, SmsShot
+from focus_stacker.shots import rotation_targets, sms_positions
+from focus_stacker.simulator import SimMotor
+
+FAST = {"settle_s": 0, "focus_s": 0, "press_s": 0.05, "after_s": 0, "velocity": 300, "accel": 1000}
+ROT = {"divisions": 3, "velocity": 300, "accel": 1000, "settle_s": 0}
+
+
+class LoggingSim(SimMotor):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.log = []
+        self.fault = False
+
+    def _execute(self, c):
+        self.log.append(c)
+        if c == "RW" and self.fault:
+            self.buf += b"160\r"
+            return
+        super()._execute(c)
+
+
+class PosLine(DummyLine):
+    """Records where the slider was each time the line switched on."""
+
+    def __init__(self, name, sim):
+        super().__init__(name, 0)
+        self.sim, self.at = sim, []
+
+    def on(self):
+        self.at.append(int(self.sim.pos))
+        super().on()
+
+
+@pytest.fixture
+def rig(monkeypatch):
+    slide, rot = LoggingSim(), LoggingSim()
+    monkeypatch.setattr(routes.motor, "ser", slide)
+    monkeypatch.setattr(routes.rotator_motor, "ser", rot)
+    for k, v in dict(soft_limits=True, left_limit=-100000, right_limit=100000).items():
+        monkeypatch.setitem(routes.settings, k, v)
+    monkeypatch.setitem(routes.rotator_settings, "counts_per_rev", 3000)
+    sony = SonyCamera(DummyLine("focus", 0), PosLine("shutter", slide))
+    red = RedRecorder(PosLine("red", slide), "toggle", 0.02)
+    monkeypatch.setattr(routes, "sony", sony)
+    monkeypatch.setattr(routes, "red", red)
+    yield {"slider": slide, "rotator": rot, "sony": sony, "red": red}
+    routes.runner.cancel()
+
+
+@pytest.fixture
+def client(rig):
+    return TestClient(app)
+
+
+def wait_for(condition, timeout=15):
+    end = time.time() + timeout
+    while not condition():
+        assert time.time() < end, routes.runner.status()
+        time.sleep(0.02)
+
+
+def finished():
+    wait_for(lambda: not routes.runner.running)
+    s = routes.runner.status()
+    assert s["state"] == "finished", s
+    return s
+
+
+# Planning
+
+@pytest.mark.parametrize("changes,expected", [
+    ({"step": 300}, [0, 300, 600, 900, 1000]),
+    ({"step": 300, "include_stop": False}, [0, 300, 600, 900]),
+    ({"step": 250}, [0, 250, 500, 750, 1000]),
+    ({"photos": 3}, [0, 500, 1000]),
+    ({"photos": 4, "start": 1000, "stop": 0}, [1000, 667, 333, 0]),
+])
+def test_sms_positions(changes, expected):
+    assert sms_positions(SmsShot(**({"start": 0, "stop": 1000} | changes))) == expected
+
+
+def test_rotation_targets():
+    assert rotation_targets(100, 3000, RotatorPlan(divisions=4)) == [100, 850, 1600, 2350, 3100]
+    assert rotation_targets(0, 1000, RotatorPlan(divisions=3, direction=-1)) == [0, -333, -667, -1000]
+    assert rotation_targets(0, 1000, RotatorPlan(divisions=3, finish_revolution=False)) == [0, 333, 667, 667]
+
+
+@pytest.mark.parametrize("body,detail", [
+    ({"start": 0, "stop": 1000}, "either step or photos"),
+    ({"start": 0, "stop": 1000, "step": 5, "photos": 3}, "either step or photos"),
+    ({"start": 5, "stop": 5, "step": 1}, "must differ"),
+])
+def test_sms_invalid(client, body, detail):
+    r = client.post("/api/shots/sms/plan", json=body)
+    assert r.status_code == 422 and detail in str(r.json())
+
+
+def test_sms_plan_limits_and_counts(client):
+    r = client.post("/api/shots/sms/plan", json={"start": 0, "stop": 1000, "step": 300, "rotator": {"divisions": 8}})
+    p = r.json()
+    assert (p["photos_per_pass"], p["passes"], p["photos"], p["degrees_per_pass"]) == (5, 8, 40, 45)
+    assert (p["step_min"], p["step_max"]) == (100, 300) and p["estimate_s"] > 0
+    routes.settings["right_limit"] = 900
+    r = client.post("/api/shots/sms/plan", json={"start": 0, "stop": 1000, "step": 300})
+    assert r.status_code == 422 and "outside the slider limits" in r.json()["detail"]
+    r = client.post("/api/shots/sms/plan", json={"start": 0, "stop": 3, "photos": 10})
+    assert r.status_code == 422 and "need at least 9 counts" in r.json()["detail"]
+
+
+def test_continuous_plan_needs_room_to_speed_up(client):
+    shot = {"start": 0, "stop": 4000, "speed": 60, "accel": 10, "preroll_s": 0.2, "postroll_s": 0.2}
+    p = client.post("/api/shots/continuous/plan", json=shot).json()
+    # 2000 counts/s, 100 counts to speed up, 0.2 s pre-roll and 0.1 s margin
+    assert (p["runup_counts"], p["run_from"], p["run_to"]) == (100, -700, 4700)
+    assert (p["record_from"], p["record_to"]) == (-400, 4400) and p["record_s"] == pytest.approx(2.4)
+    routes.settings["left_limit"] = -500
+    r = client.post("/api/shots/continuous/plan", json=shot)
+    assert r.status_code == 422 and "700 counts before start" in r.json()["detail"]
+
+
+# Shoot-move-shoot
+
+def test_sms_runs_every_pass(client, rig):
+    shot = FAST | {"start": 0, "stop": 1000, "step": 500, "alternate": True, "rotator": ROT}
+    assert client.post("/api/shots/sms/start", json=shot).status_code == 200
+    s = finished()
+    assert (s["done"], s["total"], s["unit"]) == (9, 9, "photos")
+    assert rig["sony"].shutter.at == [0, 500, 1000, 1000, 500, 0, 0, 500, 1000]
+    turns = [c for c in rig["rotator"].log if c.startswith("P=")]
+    assert turns == ["P=1000", "P=2000", "P=3000"]  # two turns, then on to a full revolution
+    assert not rig["sony"].focus.is_on and not rig["sony"].shutter.is_on
+
+
+def test_sms_returns_to_start_without_alternate(client, rig):
+    shot = FAST | {"start": 0, "stop": 1000, "photos": 2, "rotator": ROT | {"divisions": 2}}
+    client.post("/api/shots/sms/start", json=shot)
+    finished()
+    assert rig["sony"].shutter.at == [0, 1000, 0, 1000]
+
+
+def test_sms_without_rotator(client, rig, monkeypatch):
+    monkeypatch.setattr(routes.rotator_motor, "ser", None)
+    shot = FAST | {"start": 0, "stop": 1000, "photos": 3}
+    r = client.post("/api/shots/sms/start", json=shot | {"rotator": ROT})
+    assert r.status_code == 409 and "Rotator is not connected" in r.json()["detail"]
+    assert client.post("/api/shots/sms/start", json=shot).status_code == 200
+    finished()
+    assert rig["sony"].photos == 3
+
+
+def test_sms_fault_ends_without_another_photo(client, rig):
+    shot = FAST | {"start": 0, "stop": 50000, "photos": 3}
+    client.post("/api/shots/sms/start", json=shot)
+    wait_for(lambda: rig["sony"].photos == 1)
+    rig["slider"].fault = True
+    wait_for(lambda: not routes.runner.running)
+    assert routes.runner.state == "error" and "Slider fault" in routes.runner.message
+    assert rig["sony"].photos == 1
+
+
+def test_manual_commands_refused_during_shot(client, rig):
+    client.post("/api/shots/sms/start", json=FAST | {"start": 0, "stop": 50000, "photos": 2, "rotator": ROT})
+    for path in ("move", "rotator/move"):
+        assert client.post(f"/api/{path}", json={"position": 1}).status_code == 409
+    assert client.post("/api/camera/sony/test").status_code == 409
+    client.post("/api/stop", json={})
+    for m in ("slider", "rotator"):
+        assert [c for c in rig[m].log if c not in ("RP", "RW")][-1] == "X"
+
+
+# Continuous
+
+CONT = {"start": 0, "stop": 4000, "speed": 60, "accel": 10, "preroll_s": 0.2, "postroll_s": 0.2, "pause_s": 0}
+
+
+def test_continuous_records_only_at_full_speed(client, rig):
+    shot = CONT | {"rotator": ROT | {"divisions": 2}}
+    assert client.post("/api/shots/continuous/start", json=shot).status_code == 200
+    s = finished()
+    assert (s["done"], s["total"]) == (2, 2)
+    on_at = rig["red"].trigger.at
+    assert len(on_at) == 4 and not rig["red"].recording  # start and stop pulse, per pass
+    # Within ~one read of the marks: -400 and 4400 going out, 4400 and -400 coming back
+    for got, want in zip(on_at, [-400, 4400, 4400, -400]):
+        assert abs(got - want) < 250, on_at
+    # Run-up starts 700 counts out, so the marks are past the 100 counts it takes to reach speed
+    # (the second pass's run-up move is already where it should be)
+    assert [c for c in rig["slider"].log if c.startswith("P=")] == ["P=-700", "P=4700", "P=4700", "P=-700"]
+    assert "2 pass(es) recorded" in s["message"]
+
+
+def test_stop_during_recording_stops_the_camera(client, rig):
+    client.post("/api/shots/continuous/start", json=CONT | {"stop": 40000})
+    wait_for(lambda: rig["red"].recording)
+    client.post("/api/stop", json={})
+    wait_for(lambda: not rig["red"].recording, timeout=2)
+    assert routes.runner.state == "stopped"
+
+
+def test_fault_during_recording_stops_the_camera(client, rig):
+    client.post("/api/shots/continuous/start", json=CONT | {"stop": 40000})
+    wait_for(lambda: rig["red"].recording)
+    rig["slider"].fault = True
+    wait_for(lambda: not routes.runner.running)
+    assert routes.runner.state == "error" and not rig["red"].recording

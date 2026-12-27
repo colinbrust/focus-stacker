@@ -8,6 +8,8 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.168.4",
+    "gpiozero>=2.0.1 ; sys_platform == 'linux'",
+    "lgpio>=0.2.2.0 ; sys_platform == 'linux'",
     "pyserial>=3.5",
     "uvicorn>=0.58.0",
 ]

@@ -11,6 +11,8 @@
   body { margin:0; font:15px/1.4 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
   header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); }
   header h1 { font-size:17px; margin:0 12px 0 0; }
+  .conn { display:flex; gap:6px; align-items:center; }
+  .conn small { color:var(--dim); }
   .pill { padding:4px 12px; border-radius:99px; font-weight:600; font-size:13px; background:#444; }
   .pill.on { background:var(--green); color:#04210f; }
   button { font:inherit; color:var(--text); background:#2c323a; border:1px solid var(--line); border-radius:8px;
@@ -20,21 +22,30 @@
   button.primary { background:var(--accent); border-color:var(--accent); color:#04182e; font-weight:600; }
   button.danger { background:var(--red); border-color:var(--red); color:#fff; font-weight:700; }
   button.big { padding:14px 22px; font-size:18px; }
+  button.small { padding:4px 9px; font-size:13px; }
   input[type=number], input[type=text], select { font:inherit; color:var(--text); background:#15181c; border:1px solid var(--line);
            border-radius:6px; padding:7px 9px; width:100%; }
-  main { display:grid; grid-template-columns: 1fr 280px; gap:16px; padding:16px; max-width:1100px; margin:auto; }
+  main { display:grid; grid-template-columns: 1fr 280px; gap:16px; padding:16px; max-width:1200px; margin:auto; }
   @media (max-width:820px){ main { grid-template-columns:1fr; } }
   .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; }
-  .tabs { display:flex; gap:4px; margin-bottom:14px; }
+  .tabs { display:flex; gap:4px; margin-bottom:14px; flex-wrap:wrap; }
   .tabs button { border-radius:8px 8px 0 0; background:transparent; border-color:transparent; color:var(--dim); }
   .tabs button.active { color:var(--text); border-color:var(--line); border-bottom-color:var(--panel); background:var(--panel); }
   .tab { display:none; } .tab.active { display:block; }
+  .tabs.sub button { border-radius:99px; border-color:var(--line); padding:5px 14px; font-size:14px; }
+  .tabs.sub button.active { background:#2c323a; }
+  .hint { color:var(--dim); font-size:13px; }
   .grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap:10px 14px; }
   label { font-size:12px; color:var(--dim); display:block; margin-bottom:3px; }
+  label.inline { display:inline-flex; gap:6px; align-items:center; margin:0; font-size:13px; color:var(--text); }
+  fieldset { border:1px solid var(--line); border-radius:10px; padding:12px 14px 14px; margin:0 0 14px; }
+  legend { padding:0 6px; color:var(--dim); font-size:13px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
   .posbox { display:flex; align-items:center; gap:18px; margin:16px 0; flex-wrap:wrap; }
   .readout { font:600 34px ui-monospace,Menlo,monospace; background:#2a2410; color:var(--amber);
              padding:8px 16px; border-radius:8px; min-width:200px; text-align:right; }
+  .readout.sm { font-size:22px; min-width:140px; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .pick { display:flex; gap:4px; } .pick input { flex:1; min-width:70px; }
   .track { position:relative; height:34px; margin:18px 4px 4px; }
   .track .bar { position:absolute; top:15px; left:0; right:0; height:4px; background:var(--line); border-radius:2px; }
   .track .dot { position:absolute; top:7px; width:20px; height:20px; margin-left:-10px; border-radius:50%; background:var(--amber); }
@@ -48,149 +59,310 @@
   table { width:100%; border-collapse:collapse; } td { padding:5px 4px; border-bottom:1px solid var(--line); }
   td:first-child { color:var(--dim); width:45%; }
   #err { color:var(--red); font-size:13px; min-height:18px; padding:0 16px; }
+  #jobBar { display:none; gap:12px; align-items:center; padding:8px 16px; background:#1b2733; border-bottom:1px solid var(--line); }
+  #jobBar.show { display:flex; } #jobBar progress { width:160px; }
+  #jobBar.error { background:#33191b; }
+  .summary { background:#15181c; border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin:0 0 14px; font-size:14px; }
+  .summary.bad { border-color:var(--red); color:var(--red); }
+  .summary b { color:var(--amber); }
+  aside h3 { font-size:13px; margin:0 0 6px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
 </style>
 </head>
 <body>
 <header>
   <h1>SmartMotor Playground</h1>
-  <span id="port" style="color:var(--dim)"></span>
-  <button id="connBtn" class="primary">Connect</button>
-  <span id="online" class="pill">Offline</span>
+  <div class="conn"><small>Slider</small><span id="slider_online" class="pill">Offline</span>
+    <button data-connect="slider" class="primary">Connect</button></div>
+  <div class="conn"><small>Rotator</small><span id="rotator_online" class="pill">Offline</span>
+    <button data-connect="rotator" class="primary">Connect</button></div>
   <span style="flex:1"></span>
-  <button class="danger big" data-act="estop" title="Abrupt stop (S)">S</button>
-  <button class="big" data-act="off" title="Motor off">OFF</button>
+  <button class="danger big" data-act="estop" title="Abrupt stop, both motors (S)">S</button>
+  <button class="big" data-act="off" title="Both motors off">OFF</button>
 </header>
+<div id="jobBar"><span id="jobStatus" style="flex:1"></span><progress id="jobProg" max="1" value="0"></progress>
+  <button class="small" data-act="stop">Stop</button></div>
 <div id="err"></div>
 
 <main>
   <section class="card">
     <div class="tabs">
-      <button class="active" data-tab="position">Position</button>
-      <button data-tab="velocity">Velocity</button>
-      <button data-tab="program">Program</button>
-      <button data-tab="terminal">Terminal</button>
-      <button data-tab="info">Motor Info</button>
+      <button class="active" data-tab="motor">Motor Setup</button>
+      <button data-tab="shot">Shot Setup</button>
+      <button data-tab="more">More</button>
     </div>
 
-    <!-- POSITION -->
-    <div class="tab active" id="tab-position">
-      <div class="grid">
-        <div><label>Velocity (RPM)</label><input id="velocity" type="number" step="any"></div>
-        <div><label>Fast velocity (RPM)</label><input id="fast_velocity" type="number" step="any"></div>
-        <div><label>Acceleration (rev/s²)</label><input id="accel" type="number" step="any"></div>
-        <div><label>Left limit</label><input id="left_limit" type="number"></div>
-        <div><label>Right limit</label><input id="right_limit" type="number"></div>
-        <div style="align-self:end"><button id="applyBtn" style="width:100%">Apply</button></div>
+    <!-- MOTOR SETUP -->
+    <div class="tab active" id="tab-motor">
+      <div class="tabs sub">
+        <button class="active" data-tab="mslider">Slider</button>
+        <button data-tab="mrotator">Rotator</button>
       </div>
 
-      <div class="posbox">
-        <div>
-          <label>Position (counts)</label>
-          <div class="readout" id="pos">—</div>
+      <!-- SLIDER -->
+      <div class="tab active" id="tab-mslider">
+        <div class="grid">
+          <div><label>Velocity (RPM)</label><input id="velocity" type="number" step="any"></div>
+          <div><label>Fast velocity (RPM)</label><input id="fast_velocity" type="number" step="any"></div>
+          <div><label>Acceleration (rev/s²)</label><input id="accel" type="number" step="any"></div>
+          <div><label>Motor end limit</label><input id="left_limit" type="number"></div>
+          <div><label>Far end limit</label><input id="right_limit" type="number"></div>
+          <div><label>Travel per rev (mm, 0 = unknown)</label><input id="mm_per_rev" type="number" step="any" min="0"></div>
+          <div style="align-self:end"><button id="applyBtn" style="width:100%">Apply</button></div>
         </div>
-        <button data-act="zero">Zero</button>
-        <div>
-          <label>Destination</label>
-          <div class="row"><input id="dest" type="number" style="width:140px"><button class="primary" id="goBtn">Go</button></div>
+
+        <div class="row" style="margin-top:12px">
+          <button id="findBtn" title="Drive to each hard stop and set the limits just inside">Find Limits</button>
+          <span class="hint">Drives to the motor end, then the far end, at Velocity. Stops at each end once
+            the position has not changed for 0.1 s.</span>
+        </div>
+
+        <div class="posbox">
+          <div>
+            <label>Position (counts)</label>
+            <div class="readout" id="pos">—</div>
+          </div>
+          <button data-act="zero">Zero</button>
+          <div>
+            <label>Destination</label>
+            <div class="row"><input id="dest" type="number" style="width:140px"><button class="primary" id="goBtn">Go</button></div>
+          </div>
+        </div>
+
+        <div class="row">
+          <button class="big" id="toLeft" title="Go to motor end limit">⏮</button>
+          <button class="big jog" data-axis="slider" data-dir="-1" title="Jog toward motor end (hold)">◀</button>
+          <button class="big" data-act="stop" title="Decelerate to stop (X)">■</button>
+          <button class="big jog" data-axis="slider" data-dir="1" title="Jog toward far end (hold)">▶</button>
+          <button class="big" id="toRight" title="Go to far end limit">⏭</button>
+          <button class="big" id="toZero" title="Go to 0">0</button>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <label class="inline"><input type="checkbox" id="stopRelease" checked> Stop on release</label>
+          <label class="inline" style="margin-left:14px"><input type="checkbox" id="fastJog"> Fast jog</label>
+        </div>
+
+        <div class="track" id="track"><div class="bar"></div><div class="tgt" id="tgt"></div><div class="dot" id="dot"></div></div>
+        <div class="scale"><span id="sL"></span><span id="sM"></span><span id="sR"></span></div>
+      </div>
+
+      <!-- ROTATOR -->
+      <div class="tab" id="tab-mrotator">
+        <div class="grid">
+          <div><label>Velocity (RPM)</label><input id="r_velocity" type="number" step="any"></div>
+          <div><label>Fast velocity (RPM)</label><input id="r_fast_velocity" type="number" step="any"></div>
+          <div><label>Acceleration (rev/s²)</label><input id="r_accel" type="number" step="any"></div>
+          <div><label>Counts per turn of the subject</label><input id="r_counts_per_rev" type="number" min="1"></div>
+          <div style="align-self:end"><button id="r_applyBtn" style="width:100%">Apply</button></div>
+        </div>
+        <p class="hint">The motor has 2000 counts per revolution. With gearing, counts per turn is 2000 × the
+          gear ratio (e.g. 2000 × 90 = 180000 for a 90:1 worm drive). No software limits: the rotator turns freely.</p>
+
+        <div class="posbox">
+          <div><label>Angle</label><div class="readout" id="r_deg">—</div></div>
+          <div><label>Position (counts)</label><div class="readout sm" id="r_pos">—</div></div>
+          <button data-act="zero" data-axis="rotator">Zero</button>
+          <div>
+            <label>Go to angle (°)</label>
+            <div class="row"><input id="r_dest" type="number" step="any" style="width:110px"><button class="primary" id="r_goBtn">Go</button></div>
+          </div>
+        </div>
+
+        <div class="row">
+          <button class="big jog" data-axis="rotator" data-dir="-1" title="Turn counter-clockwise (hold)">↺</button>
+          <button class="big" data-act="stop" title="Decelerate to stop (X)">■</button>
+          <button class="big jog" data-axis="rotator" data-dir="1" title="Turn clockwise (hold)">↻</button>
+          <span style="width:14px"></span>
+          <button class="big" id="r_stepBack" title="Turn back one step">−</button>
+          <div style="width:110px"><label>Step (°)</label><input id="r_step" type="number" step="any" value="15"></div>
+          <button class="big" id="r_stepFwd" title="Turn forward one step">+</button>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <label class="inline"><input type="checkbox" id="r_stopRelease" checked> Stop on release</label>
+          <label class="inline" style="margin-left:14px"><input type="checkbox" id="r_fastJog"> Fast jog</label>
+        </div>
+        <p class="hint">↻ and "clockwise" mean increasing counts. If that turns the subject counter-clockwise, pick
+          counter-clockwise in Shot Setup to turn it clockwise.</p>
+      </div>
+    </div>
+
+    <!-- SHOT SETUP -->
+    <div class="tab" id="tab-shot">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <div class="tabs sub" style="margin:0">
+          <button class="active" data-tab="sms">Shoot-Move-Shoot</button>
+          <button data-tab="cont">Continuous</button>
+        </div>
+        <div class="row"><label style="margin:0">Slider units</label>
+          <select id="units" style="width:auto"><option value="counts">counts</option><option value="mm">mm</option><option value="rev">motor revs</option></select></div>
+      </div>
+
+      <!-- SMS -->
+      <div class="tab active" id="tab-sms">
+        <p class="hint" style="margin-top:0">The Sony takes a photo at every slider position. After each pass, the
+          rotator turns the subject and the pass is repeated, until it has gone all the way round.</p>
+        <fieldset><legend>Slider</legend>
+          <div class="grid">
+            <div><label>Start</label><div class="pick"><input id="s_start" class="dist" type="number" step="any" value="0">
+              <button class="small" data-here="s_start" title="Current position">Here</button>
+              <button class="small" data-limit="s_start:left" title="Motor end limit">⏮</button></div></div>
+            <div><label>Stop</label><div class="pick"><input id="s_stop" class="dist" type="number" step="any" value="2000">
+              <button class="small" data-here="s_stop" title="Current position">Here</button>
+              <button class="small" data-limit="s_stop:right" title="Far end limit">⏭</button></div></div>
+          </div>
+          <div class="grid" style="margin-top:10px">
+            <div><label class="inline"><input type="radio" name="s_spacing" id="s_bystep" checked> Step between photos</label>
+              <input id="s_step" class="dist" type="number" step="any" min="0" value="100" style="margin-top:4px"></div>
+            <div><label class="inline"><input type="radio" name="s_spacing" id="s_byphotos"> Photos per pass</label>
+              <input id="s_photos" type="number" min="2" value="21" style="margin-top:4px"></div>
+            <div style="align-self:end"><label class="inline"><input type="checkbox" id="s_incl" checked> Also shoot at Stop if the last step falls short</label></div>
+          </div>
+          <div class="grid" style="margin-top:10px">
+            <div><label>Speed between photos (RPM)</label><input id="s_velocity" type="number" step="any" value="5"></div>
+            <div><label>Acceleration (rev/s²)</label><input id="s_accel" type="number" step="any" value="10"></div>
+            <div><label>Each pass</label><select id="s_order">
+              <option value="same">starts at Start</option><option value="alt">alternates direction</option></select></div>
+          </div>
+        </fieldset>
+        <fieldset><legend>Camera (Sony)</legend>
+          <div class="grid">
+            <div><label>Settle after move (s)</label><input id="s_settle" type="number" step="any" min="0" value="0.5"></div>
+            <div><label>Half-press (s)</label><input id="s_focus" type="number" step="any" min="0" value="0.5"></div>
+            <div><label>Shutter held (s)</label><input id="s_press" type="number" step="any" min="0.05" value="0.5"></div>
+            <div><label>Wait after photo (s)</label><input id="s_after" type="number" step="any" min="0" value="0.5"></div>
+            <div style="align-self:end"><button id="s_test" style="width:100%">Test shot</button></div>
+          </div>
+        </fieldset>
+        <fieldset><legend>Rotator</legend><div id="s_rot"></div></fieldset>
+        <div class="summary" id="s_summary"></div>
+        <div class="row">
+          <button class="primary big" id="s_start_btn">Start</button>
+          <button class="big" data-act="stop">Stop (X)</button>
         </div>
       </div>
 
-      <div class="row">
-        <button class="big" id="toLeft" title="Go to left limit">⏮</button>
-        <button class="big jog" data-dir="-1" title="Jog left (hold)">◀</button>
-        <button class="big" data-act="stop" title="Decelerate to stop (X)">■</button>
-        <button class="big jog" data-dir="1" title="Jog right (hold)">▶</button>
-        <button class="big" id="toRight" title="Go to right limit">⏭</button>
-        <button class="big" id="toZero" title="Go to 0">0</button>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <label style="margin:0"><input type="checkbox" id="stopRelease" checked> Stop on release</label>
-        <label style="margin:0 0 0 14px"><input type="checkbox" id="fastJog"> Fast jog</label>
-      </div>
-
-      <div class="track" id="track"><div class="bar"></div><div class="tgt" id="tgt"></div><div class="dot" id="dot"></div></div>
-      <div class="scale"><span id="sL"></span><span>0</span><span id="sR"></span></div>
-    </div>
-
-    <!-- VELOCITY -->
-    <div class="tab" id="tab-velocity">
-      <div class="grid">
-        <div><label>Velocity (RPM, sign = direction)</label><input id="vRpm" type="number" step="any" value="5"></div>
-        <div><label>Acceleration (rev/s²)</label><input id="vAcc" type="number" step="any" value="10"></div>
-      </div>
-      <div class="row" style="margin-top:14px">
-        <button class="primary big" id="vGo">Go</button>
-        <button class="big" data-act="stop">Stop (X)</button>
-      </div>
-      <p style="color:var(--dim);font-size:13px">Velocity mode ignores the software limits. Keep a hand near S.</p>
-    </div>
-
-    <!-- PROGRAM -->
-    <div class="tab" id="tab-program">
-      <div class="row" style="margin-bottom:12px">
-        <select id="progList" style="flex:1"></select>
-        <button id="progDelete">Delete</button>
-      </div>
-      <div class="grid">
-        <div><label>Name</label><input id="progName" type="text" maxlength="60"></div>
-        <div><label>Start position (counts)</label><input id="progStart" type="number" value="0"></div>
-        <div><label>Stop position (counts)</label><input id="progStop" type="number" value="1000"></div>
-        <div><label>Velocity (RPM)</label><input id="progVel" type="number" step="any" min="0.01" value="50"></div>
-        <div><label>Acceleration (rev/s²)</label><input id="progAcc" type="number" step="any" value="10"></div>
-        <div><label>Start a run every (seconds)</label><input id="progInterval" type="number" step="any" min="0" value="60"></div>
-        <div><label>Keep going for (minutes)</label><input id="progDuration" type="number" step="any" value="10"></div>
-      </div>
-      <p id="progHint" style="color:var(--dim);font-size:13px"></p>
-      <div class="row">
-        <button id="progSave">Save</button>
-        <button class="primary big" id="progRun">Save &amp; run</button>
-        <button class="big" data-act="stop">Stop (X)</button>
-      </div>
-      <p id="progStatus" style="font-weight:600"></p>
-    </div>
-
-    <!-- TERMINAL -->
-    <div class="tab" id="tab-terminal">
-      <div id="term"></div>
-      <div class="row" style="margin-top:10px">
-        <input id="cmd" type="text" placeholder="e.g. RP  or  MP A=80 V=2684 P=1000 G" style="flex:1">
-        <button class="primary" id="sendBtn">Send</button>
+      <!-- CONTINUOUS -->
+      <div class="tab" id="tab-cont">
+        <p class="hint" style="margin-top:0">The RED records while the slider moves at constant speed from Start to
+          Stop. The slider speeds up before Start and slows down after Stop, so neither is recorded. After each pass,
+          the rotator turns the subject and the pass is repeated, until it has gone all the way round.</p>
+        <fieldset><legend>Slider</legend>
+          <div class="grid">
+            <div><label>Start</label><div class="pick"><input id="c_start" class="dist" type="number" step="any" value="0">
+              <button class="small" data-here="c_start" title="Current position">Here</button>
+              <button class="small" data-limit="c_start:left" title="Motor end limit">⏮</button></div></div>
+            <div><label>Stop</label><div class="pick"><input id="c_stop" class="dist" type="number" step="any" value="20000">
+              <button class="small" data-here="c_stop" title="Current position">Here</button>
+              <button class="small" data-limit="c_stop:right" title="Far end limit">⏭</button></div></div>
+          </div>
+          <div class="grid" style="margin-top:10px">
+            <div><label class="inline"><input type="radio" name="c_speedby" id="c_byrpm" checked> Speed (RPM)</label>
+              <input id="c_rpm" type="number" step="any" min="0" value="5" style="margin-top:4px"></div>
+            <div><label class="inline"><input type="radio" name="c_speedby" id="c_bydur"> Start to Stop takes (s)</label>
+              <input id="c_dur" type="number" step="any" min="0" value="60" style="margin-top:4px"></div>
+            <div><label>Acceleration (rev/s²)</label><input id="c_accel" type="number" step="any" value="10" style="margin-top:4px"></div>
+          </div>
+          <div class="grid" style="margin-top:10px">
+            <div><label>Record before Start (s)</label><input id="c_preroll" type="number" step="any" min="0" value="0.5"></div>
+            <div><label>Record after Stop (s)</label><input id="c_postroll" type="number" step="any" min="0" value="0.5"></div>
+            <div><label>Pause after each pass (s)</label><input id="c_pause" type="number" step="any" min="0" value="3"></div>
+            <div><label>Each pass</label><select id="c_order">
+              <option value="alt">alternates direction</option><option value="same">starts at Start</option></select></div>
+          </div>
+        </fieldset>
+        <fieldset><legend>Camera (RED)</legend>
+          <div class="row">
+            <button id="c_rec">Test record start</button>
+            <button id="c_recStop">Test record stop</button>
+            <span class="hint" id="camInfo"></span>
+          </div>
+        </fieldset>
+        <fieldset><legend>Rotator</legend><div id="c_rot"></div></fieldset>
+        <div class="summary" id="c_summary"></div>
+        <div class="row">
+          <button class="primary big" id="c_start_btn">Start</button>
+          <button class="big" data-act="stop">Stop (X)</button>
+        </div>
       </div>
     </div>
 
-    <!-- INFO -->
-    <div class="tab" id="tab-info">
-      <table id="infoTbl"></table>
-      <button id="infoBtn" style="margin-top:12px">Refresh</button>
+    <!-- MORE -->
+    <div class="tab" id="tab-more">
+      <div class="tabs sub">
+        <button class="active" data-tab="velocity">Velocity</button>
+        <button data-tab="terminal">Terminal</button>
+        <button data-tab="info">Motor Info</button>
+      </div>
+
+      <!-- VELOCITY -->
+      <div class="tab active" id="tab-velocity">
+        <div class="grid">
+          <div><label>Motor</label><select id="vAxis"><option value="slider">Slider</option><option value="rotator">Rotator</option></select></div>
+          <div><label>Velocity (RPM, sign = direction)</label><input id="vRpm" type="number" step="any" value="5"></div>
+          <div><label>Acceleration (rev/s²)</label><input id="vAcc" type="number" step="any" value="10"></div>
+        </div>
+        <div class="row" style="margin-top:14px">
+          <button class="primary big" id="vGo">Go</button>
+          <button class="big" data-act="stop">Stop (X)</button>
+        </div>
+        <p class="hint">Velocity mode ignores the software limits. Keep a hand near S.</p>
+      </div>
+
+      <!-- TERMINAL -->
+      <div class="tab" id="tab-terminal">
+        <div id="term"></div>
+        <div class="row" style="margin-top:10px">
+          <select id="tAxis" style="width:auto"><option value="slider">Slider</option><option value="rotator">Rotator</option></select>
+          <input id="cmd" type="text" placeholder="e.g. RP  or  MP A=80 V=2684 P=1000 G" style="flex:1">
+          <button class="primary" id="sendBtn">Send</button>
+        </div>
+      </div>
+
+      <!-- INFO -->
+      <div class="tab" id="tab-info">
+        <table id="infoTbl"></table>
+        <button id="infoBtn" style="margin-top:12px">Refresh</button>
+      </div>
     </div>
   </section>
 
   <aside class="card">
+    <h3>Slider</h3>
     <label>Status word <span id="sw"></span></label>
     <div class="flags" id="flags"></div>
     <button data-act="clear" style="width:100%;margin-top:10px">Clear Flags (ZS)</button>
     <label style="margin-top:14px"><input type="checkbox" id="softLimits" checked> Software limits enabled</label>
+    <h3 style="margin-top:22px">Rotator</h3>
+    <label>Status word <span id="r_sw"></span></label>
+    <div class="flags" id="r_flags"><span class="hint">Not connected</span></div>
+    <button data-act="clear" data-axis="rotator" style="width:100%;margin-top:10px">Clear Flags (ZS)</button>
   </aside>
 </main>
 
 <script>
 const $ = id => document.getElementById(id);
-const S_FIELDS = ["velocity","fast_velocity","accel","left_limit","right_limit"];
-let connected = false, settings = null, lastTarget = null, errPath = null;
+const COUNTS_PER_REV = 2000;
+const AXES = {
+  slider:  {path: "",         idp: "",   keys: ["velocity","fast_velocity","accel","left_limit","right_limit","mm_per_rev"],
+            settings: null, connected: false, position: null},
+  rotator: {path: "rotator/", idp: "r_", keys: ["velocity","fast_velocity","accel","counts_per_rev"],
+            settings: null, connected: false, position: null},
+};
+let errPath = null, jobRunning = false;
 
 async function api(path, body, method = "POST") {
   try {
     const r = await fetch("/api/" + path, body === undefined ? {} :
       {method, headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      const d = Array.isArray(j.detail) ? j.detail.map(x => `${x.loc.at(-1)}: ${x.msg}`).join("; ") : j.detail;
-      throw new Error(d || r.statusText || "HTTP " + r.status);
-    }
+    if (!r.ok) throw new Error(detail(j) || r.statusText || "HTTP " + r.status);
     // Background polling must not wipe an error caused by a user action
     if (path !== "status" || errPath === "status") { $("err").textContent = ""; errPath = null; }
     return j;
   } catch (e) { $("err").textContent = e.message; errPath = path; throw e; }
+}
+
+function detail(j) {
+  return Array.isArray(j.detail) ? j.detail.map(x => `${x.loc.slice(1).join(".") || "body"}: ${x.msg.replace(/^Value error, /, "")}`).join("; ") : j.detail;
 }
 
 // A stop must win over any motion command still on its way to the motor: motions
@@ -198,12 +370,11 @@ async function api(path, body, method = "POST") {
 const STOPS = ["stop", "estop", "off"];
 const pending = new Set();
 
-async function startMotion(path, body, saveSettings = true) {
+async function startMotion(path, body, saveAxis = null) {
   const m = {cancelled: false, request: null};
   pending.add(m);
   try {
-    if (saveSettings) fillSettings(await api("settings", readSettings()));
-    if (typeof path === "function") path = await path();  // work to finish before the motion is sent
+    if (saveAxis) await saveSettings(saveAxis);
     if (m.cancelled) return;
     m.request = api(path, body);
     return await m.request;
@@ -218,178 +389,369 @@ function stopMotion(act) {
   return api(act, {});
 }
 
-function fillSettings(s) {
-  settings = s;
-  S_FIELDS.forEach(k => { if (document.activeElement !== $(k)) $(k).value = s[k]; });
-  $("softLimits").checked = s.soft_limits;
-  $("sL").textContent = s.left_limit; $("sR").textContent = s.right_limit;
+// Settings
+function fillSettings(axis, s) {
+  const a = AXES[axis];
+  a.settings = s;
+  a.keys.forEach(k => { const el = $(a.idp + k); if (document.activeElement !== el) el.value = s[k]; });
+  if (axis === "slider") {
+    $("softLimits").checked = s.soft_limits;
+    $("sL").textContent = s.left_limit; $("sR").textContent = s.right_limit;
+    $("sM").textContent = Math.round((s.left_limit + s.right_limit) / 2);
+    $("units").querySelector("[value=mm]").disabled = !(s.mm_per_rev > 0);
+    if (unitName === "mm") {
+      if (s.mm_per_rev > 0) unitFactor = factorFor("mm");  // the mm values stay; their counts follow
+      else setUnits("counts");
+    }
+  }
 }
 
-function readSettings() {
-  const s = {soft_limits: $("softLimits").checked};
-  S_FIELDS.forEach(k => s[k] = Number($(k).value));
+function readSettings(axis) {
+  const a = AXES[axis], s = axis === "slider" ? {soft_limits: $("softLimits").checked} : {};
+  a.keys.forEach(k => s[k] = Number($(a.idp + k).value));
   return s;
 }
 
+async function saveSettings(axis) {
+  fillSettings(axis, await api(AXES[axis].path + "settings", readSettings(axis)));
+  schedulePlans();
+}
+
+$("applyBtn").onclick = () => saveSettings("slider");
+$("r_applyBtn").onclick = () => saveSettings("rotator");
+$("softLimits").onchange = () => saveSettings("slider");
+
+// Status
 function place(el, v) {
-  if (!settings) return;
-  const f = (v - settings.left_limit) / (settings.right_limit - settings.left_limit);
+  const s = AXES.slider.settings;
+  if (!s) return;
+  const f = (v - s.left_limit) / (s.right_limit - s.left_limit);
   el.style.left = (Math.max(0, Math.min(1, f)) * 100) + "%";
 }
 
-async function poll() {
-  try {
-    const s = await api("status");
-    $("port").textContent = s.port;
-    connected = s.connected;
-    showProgram(s.program);
-    $("online").textContent = connected ? "Online" : "Offline";
-    $("online").classList.toggle("on", connected);
-    $("connBtn").textContent = connected ? "Disconnect" : "Connect";
-    if (connected) {
-      $("pos").textContent = s.position;
-      place($("dot"), s.position);
-      $("sw").textContent = "(" + s.status_word + ")";
-      $("flags").innerHTML = Object.entries(s.flags)
-        .map(([n, on]) => `<div class="${on ? "set" : ""}"><i></i>${n}</div>`).join("");
-      if (!settings) fillSettings(s.settings);
-    }
-  } catch (e) {}
-  setTimeout(poll, connected ? 250 : 1500);
+function flagsHtml(x) {
+  return Object.entries(x.flags).map(([n, on]) => `<div class="${on ? "set" : ""}"><i></i>${n}</div>`).join("");
 }
 
-$("connBtn").onclick = () => api(connected ? "disconnect" : "connect", {}).then(() => { settings = null; });
+function degrees(counts) {
+  const cpr = AXES.rotator.settings?.counts_per_rev || COUNTS_PER_REV;
+  return counts / cpr * 360;
+}
 
-document.querySelectorAll("[data-act]").forEach(b => b.onclick = () =>
-  STOPS.includes(b.dataset.act) ? stopMotion(b.dataset.act) : api(b.dataset.act, {}));
+async function poll() {
+  let any = false;
+  try {
+    const s = await api("status");
+    for (const axis of ["slider", "rotator"]) {
+      const x = s[axis], a = AXES[axis];
+      a.connected = x.connected; any ||= x.connected;
+      $(axis + "_online").textContent = x.connected ? (x.error ? "Error" : "Online") : "Offline";
+      $(axis + "_online").classList.toggle("on", x.connected && !x.error);
+      $(axis + "_online").title = x.error || `${x.port}, address ${x.address}`;
+      document.querySelector(`[data-connect=${axis}]`).textContent = x.connected ? "Disconnect" : "Connect";
+      if (!a.settings) fillSettings(axis, x.settings);
+      a.position = x.connected && !x.error ? x.position : null;
+    }
+    const sl = s.slider, ro = s.rotator;
+    if (sl.position != null) {
+      $("pos").textContent = sl.position; place($("dot"), sl.position);
+      $("sw").textContent = "(" + sl.status_word + ")"; $("flags").innerHTML = flagsHtml(sl);
+    }
+    if (ro.position != null) {
+      const deg = degrees(ro.position);
+      $("r_deg").textContent = (((deg % 360) + 360) % 360).toFixed(2) + "°";
+      $("r_deg").title = `${deg.toFixed(2)}° from zero`;
+      $("r_pos").textContent = ro.position;
+      $("r_sw").textContent = "(" + ro.status_word + ")"; $("r_flags").innerHTML = flagsHtml(ro);
+    } else if (!ro.connected) {
+      $("r_deg").textContent = $("r_pos").textContent = "—"; $("r_sw").textContent = "";
+      $("r_flags").innerHTML = '<span class="hint">Not connected</span>';
+    }
+    if (jobRunning && s.job.state !== "running") fillSettings("slider", sl.settings);  // Find Limits sets the limits
+    showJob(s.job);
+    const c = s.camera;
+    $("camInfo").textContent = `${c.recording ? "● Recording" : "Not recording"} · trigger: ${c.red_trigger}` +
+      (c.hardware === "dummy" ? " · pins simulated (FS_HARDWARE=dummy)" : "");
+  } catch (e) {}
+  setTimeout(poll, any ? 250 : 1500);
+}
 
-document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
-  document.querySelectorAll(".tabs button, .tab").forEach(x => x.classList.remove("active"));
-  b.classList.add("active"); $("tab-" + b.dataset.tab).classList.add("active");
-  if (b.dataset.tab === "info") loadInfo();
-  if (b.dataset.tab === "program") loadPrograms($("progName").value);
+document.querySelectorAll("[data-connect]").forEach(b => b.onclick = () => {
+  const axis = b.dataset.connect, a = AXES[axis];
+  api(a.path + (a.connected ? "disconnect" : "connect"), {}).then(() => { a.settings = null; });
 });
 
-$("applyBtn").onclick = () => api("settings", readSettings()).then(fillSettings);
-$("softLimits").onchange = () => api("settings", readSettings()).then(fillSettings);
+document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => {
+  const act = b.dataset.act;
+  if (STOPS.includes(act)) return stopMotion(act);
+  return api(AXES[b.dataset.axis || "slider"].path + act, {});
+});
 
+// Each tab bar switches only the panels beside its own
+document.querySelectorAll(".tabs").forEach(bar => bar.querySelectorAll("button").forEach(b => b.onclick = () => {
+  const panel = $("tab-" + b.dataset.tab);
+  bar.querySelectorAll("button").forEach(x => x.classList.toggle("active", x === b));
+  [...panel.parentElement.children].filter(e => e.classList.contains("tab"))
+    .forEach(e => e.classList.toggle("active", e === panel));
+  if ($("tab-info").offsetParent) loadInfo();
+  if ($("tab-shot").offsetParent) schedulePlans();
+}));
+
+// Slider manual control
 function goTo(p) {
-  lastTarget = p; place($("tgt"), p);
-  return startMotion("move", {position: p});
+  place($("tgt"), p);
+  return startMotion("move", {position: p}, "slider");
 }
 $("goBtn").onclick = () => goTo(Number($("dest").value));
 $("dest").onkeydown = e => { if (e.key === "Enter") $("goBtn").click(); };
 $("toLeft").onclick = () => goTo(Number($("left_limit").value));
 $("toRight").onclick = () => goTo(Number($("right_limit").value));
 $("toZero").onclick = () => goTo(0);
+$("findBtn").onclick = () => startMotion("find-limits", {}, "slider");
+
+// Rotator manual control
+function rotTo(deg) {
+  const cpr = Number($("r_counts_per_rev").value) || COUNTS_PER_REV;
+  return startMotion("rotator/move", {position: Math.round(deg / 360 * cpr)}, "rotator");
+}
+$("r_goBtn").onclick = () => rotTo(Number($("r_dest").value));
+$("r_dest").onkeydown = e => { if (e.key === "Enter") $("r_goBtn").click(); };
+function rotStep(sign) {
+  const p = AXES.rotator.position;
+  if (p == null) { $("err").textContent = "Connect the rotator first"; return; }
+  return rotTo(degrees(p) + sign * Number($("r_step").value));
+}
+$("r_stepFwd").onclick = () => rotStep(1);
+$("r_stepBack").onclick = () => rotStep(-1);
 
 // Hold-to-jog (works with mouse and touch)
 document.querySelectorAll(".jog").forEach(b => {
+  const axis = b.dataset.axis, p = AXES[axis].idp;
   b.onpointerdown = e => {
     b.setPointerCapture(e.pointerId);
-    startMotion("jog", {direction: Number(b.dataset.dir), fast: $("fastJog").checked});
+    startMotion(AXES[axis].path + "jog", {direction: Number(b.dataset.dir), fast: $(p + "fastJog").checked}, axis);
   };
-  const release = () => { if ($("stopRelease").checked) stopMotion("stop"); };
+  const release = () => { if ($(p + "stopRelease").checked) stopMotion("stop"); };
   b.onpointerup = release; b.onpointercancel = release;
 });
 
-$("vGo").onclick = () => startMotion("velocity", {rpm: Number($("vRpm").value), accel: Number($("vAcc").value)}, false);
+$("vGo").onclick = () => startMotion(AXES[$("vAxis").value].path + "velocity",
+  {rpm: Number($("vRpm").value), accel: Number($("vAcc").value)});
 
-// Programs
-let programs = [];
-const PROG_FIELDS = {progName:"name", progStart:"start", progStop:"stop", progVel:"velocity", progAcc:"accel",
-                     progInterval:"interval_s", progDuration:"duration_s"};
-const MOTION_BTNS = ".jog, #goBtn, #toLeft, #toRight, #toZero, #vGo, #sendBtn, #progRun, [data-act=zero], [data-act=clear]";
-
-function readProgram() {
-  const p = {};
-  for (const [id, k] of Object.entries(PROG_FIELDS)) p[k] = k === "name" ? $(id).value.trim() : $(id).valueAsNumber;
-  p.duration_s *= 60;
-  return p;
-}
-
-function fillProgram(p) {
-  for (const [id, k] of Object.entries(PROG_FIELDS)) $(id).value = k === "duration_s" ? p[k] / 60 : p[k];
-  progHint();
-}
+// Background job
+const MOTION_BTNS = ".jog, #goBtn, #toLeft, #toRight, #toZero, #vGo, #sendBtn, #findBtn, #applyBtn, #r_applyBtn, " +
+  "#r_goBtn, #r_stepFwd, #r_stepBack, #s_start_btn, #c_start_btn, #s_test, #c_rec, [data-act=zero], [data-act=clear]";
 
 function duration(s) {
-  s = Math.round(s);
+  s = Math.max(0, Math.round(s));
   const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
   return (h ? h + "h " : "") + (h || m ? m + "m " : "") + s % 60 + "s";
 }
 
-function progHint() {
-  const p = readProgram(), rps = p.velocity / 60;
-  const run = 2 * (Math.abs(p.stop - p.start) / 2000 / rps + rps / p.accel);  // to start and back, 2000 counts/rev
-  if (!isFinite(run) || !(p.duration_s > 0) || !(p.interval_s >= 0)) { $("progHint").textContent = ""; return; }
-  const every = Math.max(run, p.interval_s);
-  $("progHint").textContent = `Each run goes to start, then to stop: about ${duration(run)}. About ${Math.ceil(p.duration_s / every)} run(s) in total.`
-    + (p.interval_s && run > p.interval_s ? " A run takes longer than the interval, so runs will go back to back." : "");
-}
-
-async function loadPrograms(selected) {
-  programs = await api("programs");
-  $("progList").replaceChildren(new Option(programs.length ? "Load a saved program…" : "No saved programs", ""),
-    ...programs.map(p => new Option(p.name, p.name)));
-  $("progList").value = programs.some(p => p.name === selected) ? selected : "";
-}
-
-async function saveProgram() {
-  const p = await api("programs", readProgram());
-  await loadPrograms(p.name);
-  return p;
-}
-
-function showProgram(s) {
+function showJob(s) {
   const running = s.state === "running";
+  jobRunning = running;
   document.querySelectorAll(MOTION_BTNS).forEach(b => b.disabled = running);
-  let t = "";
-  if (s.state !== "idle") {
-    t = `${s.name}: ${running ? s.phase : s.state}` + (s.message ? ` (${s.message})` : "")
-      + ` · ${s.runs} run(s) done · ${duration(s.elapsed_s)}`
-      + (s.next_run_in_s != null ? ` · next in ${duration(s.next_run_in_s)}` : "");
-  }
-  $("progStatus").textContent = t;
-  $("progStatus").style.color = s.state === "error" ? "var(--red)" : "";
+  $("jobBar").classList.toggle("show", s.state !== "idle");
+  $("jobBar").classList.toggle("error", s.state === "error");
+  if (s.state === "idle") return;
+  let t = `${s.name}: ${running ? s.phase : s.state}` + (s.message ? ` (${s.message})` : "");
+  if (s.total) t += ` · ${s.done}/${s.total} ${s.unit}`;
+  else if (s.runs) t += ` · ${s.runs} run(s) done`;
+  t += ` · ${duration(s.elapsed_s)}`;
+  if (running && s.estimate_s) t += ` of about ${duration(s.estimate_s)}`;
+  if (s.next_run_in_s != null) t += ` · next in ${duration(s.next_run_in_s)}`;
+  $("jobStatus").textContent = t;
+  $("jobProg").style.display = s.total ? "" : "none";
+  $("jobProg").value = s.total ? s.done / s.total : 0;
+  document.querySelector("#jobBar button").style.display = running ? "" : "none";
 }
 
-Object.keys(PROG_FIELDS).forEach(id => $(id).oninput = progHint);
-$("progList").onchange = () => { const p = programs.find(p => p.name === $("progList").value); if (p) fillProgram(p); };
-$("progSave").onclick = saveProgram;
-$("progRun").onclick = () => startMotion(async () => "programs/" + encodeURIComponent((await saveProgram()).name) + "/start", {}, false);
-$("progDelete").onclick = async () => {
-  const name = $("progList").value;
-  if (!name || !confirm(`Delete program "${name}"?`)) return;
-  await api("programs/" + encodeURIComponent(name), {}, "DELETE");
-  await loadPrograms();
-};
-progHint();
+// ---------- Shot Setup ----------
+
+// Slider distances in the shot forms are shown in the chosen unit and sent in counts
+let unitName = "counts", unitFactor = 1;
+function factorFor(u) {
+  const mm = AXES.slider.settings?.mm_per_rev || Number($("mm_per_rev").value);
+  return u === "rev" ? COUNTS_PER_REV : u === "mm" && mm > 0 ? COUNTS_PER_REV / mm : 1;
+}
+function setUnits(u) {  // converts the distances shown
+  const f = factorFor(u);
+  document.querySelectorAll("#tab-shot .dist").forEach(el => {
+    if (el.value !== "") el.value = +(Number(el.value) * unitFactor / f).toPrecision(10);
+  });
+  unitName = u; unitFactor = f; $("units").value = u;
+}
+$("units").onchange = () => { setUnits($("units").value); saveForm(); schedulePlans(); };
+const counts = id => Math.round(Number($(id).value) * unitFactor);
+function showDist(c) {
+  const u = unitName;
+  if (u === "counts") return `${Math.round(c)} counts`;
+  return `${+(c / unitFactor).toFixed(u === "mm" ? 3 : 4)} ${u === "mm" ? "mm" : "rev"} (${Math.round(c)} counts)`;
+}
+
+document.querySelectorAll("[data-here]").forEach(b => b.onclick = () => {
+  const p = AXES.slider.position;
+  if (p == null) { $("err").textContent = "Connect the slider to use its position"; return; }
+  $(b.dataset.here).value = +(p / unitFactor).toPrecision(10); saveForm(); schedulePlans();
+});
+document.querySelectorAll("[data-limit]").forEach(b => b.onclick = () => {
+  const [id, side] = b.dataset.limit.split(":");
+  $(id).value = +(Number($(side + "_limit").value) / unitFactor).toPrecision(10); saveForm(); schedulePlans();
+});
+
+// The rotator fields are the same in both modes
+function rotatorFields(p) {
+  return `<div class="grid">
+    <div><label>Passes around 360°</label><input id="${p}div" type="number" min="1" step="1" value="24"></div>
+    <div><label>= degrees per pass</label><input id="${p}deg" type="number" step="any" min="0.1" value="15"></div>
+    <div><label>Direction</label><select id="${p}dir"><option value="1">clockwise (+)</option><option value="-1">counter-clockwise (−)</option></select></div>
+  </div>
+  <div class="grid" style="margin-top:10px">
+    <div><label>Speed (RPM)</label><input id="${p}rvel" type="number" step="any" value="5"></div>
+    <div><label>Acceleration (rev/s²)</label><input id="${p}racc" type="number" step="any" value="10"></div>
+    <div><label>Settle after turning (s)</label><input id="${p}rsettle" type="number" step="any" min="0" value="1"></div>
+    <div style="align-self:end"><label class="inline"><input type="checkbox" id="${p}finish" checked> Finish the revolution after the last pass</label></div>
+  </div>
+  <p class="hint" style="margin-bottom:0">1 pass = no turning; the rotator is not needed.</p>`;
+}
+$("s_rot").innerHTML = rotatorFields("s_");
+$("c_rot").innerHTML = rotatorFields("c_");
+for (const p of ["s_", "c_"]) {
+  $(p + "div").addEventListener("input", () => { const n = Math.max(1, Math.round($(p + "div").value)); $(p + "deg").value = +(360 / n).toFixed(4); });
+  $(p + "deg").addEventListener("change", () => {
+    const n = Math.max(1, Math.round(360 / Number($(p + "deg").value)));
+    $(p + "div").value = n; $(p + "deg").value = +(360 / n).toFixed(4); saveForm(); schedulePlans();
+  });
+}
+
+const num = id => $(id).valueAsNumber;
+function rotPlan(p) {
+  return {divisions: Math.round(num(p + "div")), direction: Number($(p + "dir").value), velocity: num(p + "rvel"),
+          accel: num(p + "racc"), settle_s: num(p + "rsettle"), finish_revolution: $(p + "finish").checked};
+}
+
+function smsBody() {
+  const b = {start: counts("s_start"), stop: counts("s_stop"), velocity: num("s_velocity"), accel: num("s_accel"),
+             alternate: $("s_order").value === "alt", settle_s: num("s_settle"), focus_s: num("s_focus"),
+             press_s: num("s_press"), after_s: num("s_after"), rotator: rotPlan("s_")};
+  if ($("s_bystep").checked) { b.step = counts("s_step"); b.include_stop = $("s_incl").checked; }
+  else b.photos = Math.round(num("s_photos"));
+  return b;
+}
+
+function contSpeed() {
+  if ($("c_byrpm").checked) return num("c_rpm");
+  const revs = Math.abs(counts("c_stop") - counts("c_start")) / COUNTS_PER_REV;
+  return revs / num("c_dur") * 60;
+}
+
+function contBody() {
+  return {start: counts("c_start"), stop: counts("c_stop"), speed: contSpeed(), accel: num("c_accel"),
+          preroll_s: num("c_preroll"), postroll_s: num("c_postroll"), pause_s: num("c_pause"),
+          alternate: $("c_order").value === "alt", rotator: rotPlan("c_")};
+}
+
+function rotText(p) {
+  if (!p.uses_rotator) return "No turning (1 pass).";
+  return `<b>${p.passes}</b> passes, turning <b>${+p.degrees_per_pass.toFixed(3)}°</b> (${+p.counts_per_turn.toFixed(1)} counts) between them.`;
+}
+
+function smsText(p) {
+  const pos = p.positions, list = pos.length > 8 ? [...pos.slice(0, 4), "…", ...pos.slice(-3)] : pos;
+  const step = p.step_min === p.step_max ? `Step ${showDist(p.step_min)}.`
+    : `Steps of ${showDist(p.step_max)}, the shortest ${showDist(p.step_min)}.`;
+  return `<b>${p.photos_per_pass}</b> photos per pass. ${step}<br>${rotText(p)}<br>` +
+    `<b>${p.photos}</b> photos in all, about <b>${duration(p.estimate_s)}</b>.<br>` +
+    `<span class="hint">Positions (counts): ${list.join(", ")}</span>`;
+}
+
+function contText(p, body) {
+  return `Records from ${showDist(p.record_from)} to ${showDist(p.record_to)} at <b>${+body.speed.toFixed(3)} RPM</b>: ` +
+    `<b>${p.record_s.toFixed(1)} s</b> of constant speed per pass.<br>` +
+    `The slider runs from ${showDist(p.run_from)} to ${showDist(p.run_to)}, taking ${showDist(p.runup_counts)} to reach speed.<br>` +
+    `${rotText(p)} About <b>${duration(p.estimate_s)}</b> in all.`;
+}
+
+let planTimer = null;
+function schedulePlans() { clearTimeout(planTimer); planTimer = setTimeout(updatePlans, 250); }
+
+async function showPlan(path, body, box, text) {
+  try {
+    const r = await fetch("/api/" + path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await r.json();
+    box.classList.toggle("bad", !r.ok);
+    box.innerHTML = r.ok ? text(j, body) : (detail(j) || "Not possible");
+  } catch (e) { box.classList.add("bad"); box.textContent = e.message; }
+}
+
+function updatePlans() {
+  if ($("tab-sms").offsetParent) showPlan("shots/sms/plan", smsBody(), $("s_summary"), smsText);
+  if ($("tab-cont").offsetParent) showPlan("shots/continuous/plan", contBody(), $("c_summary"), contText);
+}
+
+// Remember the shot forms in this browser
+const FORM = "#tab-shot input, #tab-shot select";
+function saveForm() {
+  const v = {};
+  document.querySelectorAll(FORM).forEach(el => { if (el.id) v[el.id] = el.type === "checkbox" || el.type === "radio" ? el.checked : el.value; });
+  localStorage.setItem("focus-stacker-shot", JSON.stringify(v));
+}
+function loadForm() {
+  let v = {};
+  try { v = JSON.parse(localStorage.getItem("focus-stacker-shot") || "{}"); } catch (e) {}
+  for (const [id, x] of Object.entries(v)) {
+    const el = $(id);
+    if (!el || id === "units") continue;
+    if (el.type === "checkbox" || el.type === "radio") el.checked = x; else el.value = x;
+  }
+  unitName = v.units === "mm" || v.units === "rev" ? v.units : "counts";
+  unitFactor = unitName === "rev" ? COUNTS_PER_REV : 1;  // mm is set once the slider settings arrive
+  $("units").value = unitName;
+}
+document.querySelectorAll(FORM).forEach(el => el.addEventListener("input", () => { saveForm(); schedulePlans(); }));
+document.querySelectorAll(FORM).forEach(el => el.addEventListener("change", () => { saveForm(); schedulePlans(); }));
+
+$("s_start_btn").onclick = () => startMotion("shots/sms/start", smsBody());
+$("c_start_btn").onclick = () => startMotion("shots/continuous/start", contBody());
+$("s_test").onclick = () => api(`camera/sony/test?focus_s=${num("s_focus")}&press_s=${num("s_press")}`, {});
+$("c_rec").onclick = () => api("camera/red/start", {});
+$("c_recStop").onclick = () => api("camera/red/stop", {});
+
+// ---------- More ----------
 
 function termLog(t) { $("term").textContent += t + "\n"; $("term").scrollTop = 1e9; }
 $("sendBtn").onclick = async () => {
   const c = $("cmd").value.trim(); if (!c) return;
-  termLog("> " + c); $("cmd").value = "";
-  try { const r = await api("raw", {command: c}); if (r.reply) termLog(r.reply); } catch (e) { termLog("! " + e.message); }
+  const axis = $("tAxis").value;
+  termLog(`${axis}> ${c}`); $("cmd").value = "";
+  try { const r = await api(AXES[axis].path + "raw", {command: c}); if (r.reply) termLog(r.reply); } catch (e) { termLog("! " + e.message); }
 };
 $("cmd").onkeydown = e => { if (e.key === "Enter") $("sendBtn").click(); };
 
 async function loadInfo() {
-  try {
-    const i = await api("info");
-    $("infoTbl").innerHTML = Object.entries(i).map(([k, v]) => `<tr><td>${k.replaceAll("_"," ")}</td><td>${v}</td></tr>`).join("");
-  } catch (e) {}
+  const rows = [];
+  for (const axis of ["slider", "rotator"]) {
+    if (!AXES[axis].connected) { rows.push(`<tr><td>${axis}</td><td>not connected</td></tr>`); continue; }
+    try {
+      const i = await api(AXES[axis].path + "info");
+      rows.push(...Object.entries(i).map(([k, v]) => `<tr><td>${k.replaceAll("_", " ")}</td><td>${v}</td></tr>`));
+    } catch (e) {}
+  }
+  $("infoTbl").innerHTML = rows.join("");
 }
 $("infoBtn").onclick = loadInfo;
 
 // Keyboard: space = stop, Esc = abrupt stop
 document.onkeydown = e => {
-  if (e.target.tagName === "INPUT") return;
+  if (["INPUT", "SELECT"].includes(e.target.tagName)) return;
   if (e.code === "Space") { e.preventDefault(); stopMotion("stop"); }
   if (e.key === "Escape") stopMotion("estop");
 };
 
+loadForm();
 poll();
+schedulePlans();
 </script>
 </body>
 </html>

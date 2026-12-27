@@ -1,0 +1,132 @@
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from focus_stacker import routes
+from focus_stacker.app import app
+from focus_stacker.runner import LIMIT_MARGIN
+from focus_stacker.simulator import SimMotor
+
+STOPS = (-1000, 1500)
+FAULT = 32 | 128  # position error, motor off
+
+
+class RailMotor(SimMotor):
+    """Simulator with hard stops that records commands and when it first pressed on a stop."""
+
+    def __init__(self, stops=STOPS):
+        super().__init__(stops=stops)
+        self.log = []
+        self.fault = False
+        self.hit_at = None      # when the carriage reached the stop currently pushed on
+        self.pushed_s = []      # how long it pushed on each stop before the motor was turned off
+
+    def _tick(self):
+        super()._tick()
+        if self.on and self.vel and self.mode == "V" and self.pos in self.stops and self.hit_at is None:
+            self.hit_at = time.time()
+
+    def _execute(self, c):
+        self.log.append(c)
+        if c == "RW" and self.fault:
+            self.buf += f"{FAULT}\r".encode()
+            return
+        if c == "OFF" and self.hit_at is not None:
+            self.pushed_s.append(time.time() - self.hit_at)
+        if c == "G":
+            self.hit_at = None
+        super()._execute(c)
+
+    def commands(self):
+        return [c for c in self.log if c not in ("RP", "RW")]
+
+
+@pytest.fixture
+def motor(monkeypatch):
+    fake = RailMotor()
+    monkeypatch.setattr(routes.motor, "ser", fake)
+    for k, v in dict(velocity=60.0, accel=100.0, left_limit=-100000, right_limit=100000).items():
+        monkeypatch.setitem(routes.settings, k, v)
+    yield fake
+    routes.runner.cancel()
+
+
+@pytest.fixture
+def client(motor):
+    return TestClient(app)
+
+
+def wait_for(condition, timeout=8):
+    end = time.time() + timeout
+    while not condition():
+        assert time.time() < end, routes.runner.status()
+        time.sleep(0.02)
+
+
+def test_finds_both_stops_and_sets_limits(client, motor):
+    r = client.post("/api/find-limits", json={})
+    assert r.status_code == 200 and r.json()["name"] == "Find limits"
+    wait_for(lambda: not routes.runner.running)
+    s = routes.runner.status()
+    assert s["state"] == "finished", s
+    left, right = STOPS[0] + LIMIT_MARGIN, STOPS[1] - LIMIT_MARGIN
+    assert (routes.settings["left_limit"], routes.settings["right_limit"]) == (left, right)
+    assert s["message"] == f"Hard stops at {STOPS[0]} and {STOPS[1]}. Limits set to {left} and {right}."
+    assert abs(motor.pos - right) <= 50  # backed off the far stop
+    assert motor.commands().count("OFF") == 2
+    # Turned off soon after position stopped changing: 0.1 s window plus the time between reads
+    assert len(motor.pushed_s) == 2 and max(motor.pushed_s) < 0.25, motor.pushed_s
+
+
+def test_already_at_motor_end(client, motor):
+    motor.pos = motor.target = STOPS[0]
+    t = time.time()
+    client.post("/api/find-limits", json={})
+    wait_for(lambda: motor.commands().count("OFF") == 1)
+    assert time.time() - t < 0.4  # first read waits 0.1 s, then the 0.1 s window
+    wait_for(lambda: not routes.runner.running)
+    assert routes.runner.state == "finished"
+
+
+def test_stop_cancels_without_changing_limits(client, motor):
+    client.post("/api/find-limits", json={})
+    wait_for(lambda: motor.pos < -100)
+    client.post("/api/stop", json={})
+    assert routes.runner.state == "stopped"
+    time.sleep(0.3)
+    assert motor.commands()[-1] == "X" and "OFF" not in motor.commands()
+    assert routes.settings["left_limit"] == -100000
+
+
+def test_fault_ends_without_another_move(client, motor):
+    client.post("/api/find-limits", json={})
+    wait_for(lambda: motor.pos < -100)
+    motor.fault = True
+    wait_for(lambda: not routes.runner.running)
+    assert routes.runner.state == "error" and "Excessive Position Error" in routes.runner.message
+    time.sleep(0.3)
+    assert motor.commands().count("G") == 1 and routes.settings["left_limit"] == -100000
+
+
+def test_stops_too_close_together(client, motor, monkeypatch):
+    monkeypatch.setattr(motor, "stops", (-100, 100))
+    client.post("/api/find-limits", json={})
+    wait_for(lambda: not routes.runner.running)
+    assert routes.runner.state == "error" and "only 200 counts apart" in routes.runner.message
+    assert routes.settings["left_limit"] == -100000
+
+
+def test_manual_commands_refused_while_finding(client, motor):
+    client.post("/api/find-limits", json={})
+    r = client.post("/api/move", json={"position": 0})
+    assert r.status_code == 409 and "Find limits" in r.json()["detail"]
+    assert client.post("/api/find-limits", json={}).status_code == 409
+    client.post("/api/stop", json={})
+
+
+@pytest.mark.parametrize("velocity,accel", [(1, 100), (0, 100), (61, 100), (60, 0.5), (60, 0)])
+def test_rejects_unusable_speeds(client, motor, velocity, accel):
+    routes.settings.update(velocity=velocity, accel=accel)
+    assert client.post("/api/find-limits", json={}).status_code == 409
+    assert not routes.runner.running and motor.commands() == []

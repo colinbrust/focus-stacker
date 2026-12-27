@@ -4,10 +4,14 @@ import time
 from .protocol import COUNTS_PER_REV, V_PER_RPM
 
 
+SIM_STOPS = (-4000, 6000)  # hard stops of the simulated rail, in counts
+
+
 class SimMotor:
     """Mimics the parts of serial.Serial that Motor uses."""
 
-    def __init__(self):
+    def __init__(self, stops: tuple[int, int] | None = None):
+        self.stops = stops
         self.pos = 0
         self.target = 0
         self.vel = 0
@@ -29,6 +33,8 @@ class SimMotor:
             self.pos += max(-step, min(step, d)) if abs(d) > step else d
         elif self.mode == "V":
             self.pos += step * (1 if self.v >= 0 else -1) * (1 if self.vel else 0)
+        if self.stops:  # the carriage stops here, though the motor keeps trying
+            self.pos = max(self.stops[0], min(self.stops[1], self.pos))
 
     def write(self, data):
         self._tick()
