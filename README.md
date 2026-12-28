@@ -59,15 +59,31 @@ is in, so it is found again after a reboot even if `/dev/ttyUSB0` and `/dev/ttyU
 adapters report the same serial number (some cheap ones do), keep each in the same USB socket.
 Once a motor is assigned, `SM_PORT` / `SM_ROTATOR_PORT` are ignored for it.
 
+### Daisy chain (two motors on one adapter)
+
+On an RS-232 chain the Pi talks to the first motor, each motor passes on what it receives once it
+has `ECHO` turned on, and the last motor talks back to the Pi. After a power-up no motor has an
+address or ECHO, so the Pi hears nothing at all until the chain is set up. Detect and Connect do
+that when nothing on the adapter answers: `Z` to every motor, `ECHO` to every motor once per
+motor (each turns on the next one's), `Z` again so every motor is in its power-up state, then for
+each address in turn `SLEEP` to the motors that have one, `SADDR` to all (only the first motor
+without an address is awake and listening), `ECHO` to the new address and `WAKE` to all. The motor
+nearest the Pi becomes address 1, the next one 2, the same after every power-up, so the slider and
+rotator assignments stay right. Setting the chain up resets every motor on it, so run Find Limits
+again afterwards (a power cycle restarts the numbering anyway). If a Connect fails right after
+switching the motors on, they may still be starting up: click it again.
+
+**Reset Motor** on a chain resets only that motor and gives it its address and ECHO back while
+the other motors sleep, so the other motor keeps its position.
+
 ### Reset Motor
 
 After a fault (red light), **Reset Motor** in the sidebar resets that motor as if it had been
 switched off and on (`Z`). The light goes back to green, the motor doesn't move, and the app
 restores the position numbering, so the limits still apply. A reset (or power cycle) also
-clears the motor's address, so it no longer answers at address 1. If it is the only motor on its
-USB adapter, the app gives it its address back by itself (`SADDR`, sent to all motors on that
-adapter) after a reset, on Connect and in Detect. On a daisy chain it can't, because that would
-give every motor on the chain the same address. Set the addresses with SmartMotor Playground then. A real power cycle restarts the
+clears the motor's address, so it no longer answers at address 1. The app gives it its address back by itself after a reset, on Connect and in Detect: with
+`SADDR` sent to all motors if it is the only motor on its adapter, or as described under Daisy
+chain. A real power cycle restarts the
 numbering at 0 wherever the motor is, so run Find Limits again after one. A reset also puts the
 motor's own settings back to their power-on values. **Clear Flags** (`ZS`) doesn't clear a
 position-error fault, and a plain `G` does but pushes again toward the old target.
@@ -197,11 +213,10 @@ should take. If the job ends for any reason (Stop, a fault, an error), recording
 
 ### Not tested on hardware yet
 
-- **Rotator**: everything. Give it its own USB serial adapter and assign it with Detect (with the
-  slider already assigned, Detect makes a new motor the rotator). For a daisy chain on the slider's
-  adapter instead, set `SM_ROTATOR_PORT` to the slider's port; chained motors need their addresses set
-  (`SADDR`) and echo configured, as the Animatics manual describes, and the app won't give them
-  addresses after a reset. Set **Counts per turn** to 2000 × the gear ratio.
+- **Rotator**: everything. It can share the slider's adapter through a daisy-chain cable, or have
+  its own adapter; Detect finds it either way. Set **Counts per turn** to 2000 × the gear ratio.
+- **Daisy chain setup**: follows the ECHO / SLEEP / WAKE routine in the Animatics manual (see Daisy chain),
+  but it has only been run against a simulated chain.
 - **Sony**: the relay pins are photo-synthesizer's camera_1 (focus GPIO 14, active low; shutter GPIO 15,
   active high). GPIO 14 and 15 are also the Pi's UART pins, which is fine while the motors use a USB
   serial adapter. photo-synthesizer and this app can't both drive the same pins on one Pi.

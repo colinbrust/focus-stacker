@@ -81,6 +81,7 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "SIMULATED", False)
     monkeypatch.setattr(routes, "devices", DeviceStore(tmp_path / "devices.json"))
     monkeypatch.setattr(routes, "RESET_WAIT_S", 1.0)
+    monkeypatch.setattr(motor_module, "BOOT_S", 0.05)
     for m in (routes.motor, routes.rotator_motor):
         monkeypatch.setattr(m, "port", "/dev/nothing")
     yield SimpleNamespace(slide=slide, rot=rot, buses=buses, ports=ports)
@@ -96,8 +97,8 @@ def client(rig):
 def test_detect_finds_both_and_assignments_survive_renumbering(client, rig):
     r = client.post("/api/detect", json={}).json()
     assert [(m["device"], m["address"], m["assigned"]) for m in r["motors"]] == [
-        ("/dev/ttyUSB0", 1, None), ("/dev/ttyUSB1", 1, None)]
-    assert r["message"] == ""  # two motors: the user says which is which
+        ("/dev/ttyUSB0", 1, "slider"), ("/dev/ttyUSB1", 1, "rotator")]
+    assert "Nudge" in r["message"]  # a guess: the user checks which is which
     assert client.post("/api/nudge", json={"device": "/dev/ttyUSB1", "address": 1}).status_code == 200
     assert "P=60" in rig.rot.log and "P=60" not in rig.slide.log
     client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
@@ -230,14 +231,6 @@ def test_unassigned_rotator_never_renames_the_slider(client, rig, monkeypatch):
     assert client.post("/api/connect", json={}).status_code == 200 and rig.slide.addr == 1
 
 
-def test_motors_set_to_one_port_are_not_given_addresses(client, rig, monkeypatch):
-    rig.slide.addr = 0
-    monkeypatch.setattr(routes.motor, "port", "/dev/ttyUSB0")
-    monkeypatch.setattr(routes.rotator_motor, "port", "/dev/ttyUSB0")  # SM_ROTATOR_PORT = SM_PORT
-    assert client.post("/api/rotator/connect", json={}).status_code == 502
-    assert rig.slide.addr == 0 and "SADDR2" not in rig.slide.log
-
-
 def test_new_motor_becomes_the_rotator(client, rig):
     rig.ports.pop()
     client.post("/api/detect", json={})  # one motor: the slider
@@ -251,5 +244,145 @@ def test_new_motor_becomes_the_rotator(client, rig):
 
 def test_silent_adapter_is_listed(client, rig):
     rig.buses["/dev/ttyUSB1"].motors.clear()
+    r = client.post("/api/detect", json={}).json()
+    assert [p["device"] for p in r["silent"]] == ["/dev/ttyUSB1"]
+
+
+# An RS-232 daisy chain: the Pi talks to the first motor, each motor passes on what it receives
+# only with ECHO, and the last one talks back to the Pi. Its replies also go down the chain.
+
+class ChainMotor(BusMotor):
+    def __init__(self):
+        super().__init__(addr=0)  # just powered on: no address, no echo
+        self.echo = self.asleep = False
+        self.selected = None
+
+    def power_cycle(self):
+        self.addr, self.echo, self.asleep, self.selected = 0, False, False, None
+        self.pos = self.target = 0
+
+    def receive(self, data: bytes) -> bytes:
+        """Bytes in, bytes out to the next motor (or the Pi)."""
+        out, line = b"", b""
+        for b in data:
+            if b >= 128:
+                self.selected = b - 128
+                out += bytes([b]) if self.echo else b""
+            elif b == 13:
+                out += (line + b"\r") if self.echo else b""  # echoed as it arrives, before it runs
+                out += self._run(line.decode())
+                line = b""
+            else:
+                line += bytes([b])
+        return out
+
+    def _run(self, cmd: str) -> bytes:
+        if self.selected is None or not (self.selected == 0 or (self.addr and self.selected == self.addr)):
+            return b""
+        replies = b""
+        for c in cmd.split():
+            if self.asleep and c != "WAKE":
+                continue
+            if c == "SLEEP":
+                self.asleep = True
+            elif c == "WAKE":
+                self.asleep = False
+            elif c == "ECHO":
+                self.echo = True
+            elif c == "Z":
+                self.echo = self.asleep = False
+                self.selected = None
+            self._execute(c)
+            replies, self.buf = replies + self.buf, b""
+        return replies
+
+
+class ChainBus:
+    def __init__(self, motors):
+        self.motors, self.buf = motors, b""
+
+    def write(self, data: bytes):
+        for m in self.motors:
+            data = m.receive(data)
+        self.buf += data
+
+    def read(self, n=1):
+        time.sleep(0.005)
+        out, self.buf = self.buf, b""
+        return out
+
+    @property
+    def in_waiting(self):
+        return len(self.buf)
+
+    def reset_input_buffer(self):
+        self.buf = b""
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def chain(rig):
+    first, second = ChainMotor(), ChainMotor()
+    rig.buses["/dev/ttyUSB0"] = ChainBus([first, second])
+    rig.ports.pop()
+    return SimpleNamespace(first=first, second=second)
+
+
+def test_fresh_chain_is_set_up_by_detect(client, chain):
+    r = client.post("/api/detect", json={}).json()
+    assert [(m["device"], m["address"], m["assigned"]) for m in r["motors"]] == [
+        ("/dev/ttyUSB0", 1, "slider"), ("/dev/ttyUSB0", 2, "rotator")], r
+    assert (chain.first.addr, chain.second.addr) == (1, 2) and chain.first.echo and chain.second.echo
+    assert client.post("/api/connect", json={}).status_code == 200
+    assert client.post("/api/rotator/connect", json={}).status_code == 200
+    client.post("/api/move", json={"position": 300})
+    client.post("/api/rotator/move", json={"position": 40})
+    assert chain.first.target == 300 and chain.second.target == 40
+    st = client.get("/api/status").json()
+    assert "error" not in st["slider"] and "error" not in st["rotator"], st
+    assert client.get("/api/info").json()["firmware_reply"] == "SIM/440C"  # the echoed RSP is removed
+
+
+def test_chain_set_up_again_on_connect_after_power_cycle(client, chain):
+    client.post("/api/detect", json={})
+    for m in (chain.first, chain.second):
+        m.power_cycle()
+    assert client.post("/api/rotator/connect", json={}).status_code == 200
+    assert client.post("/api/connect", json={}).status_code == 200
+    assert (chain.first.addr, chain.second.addr) == (1, 2)  # same order every time
+
+
+def test_chain_set_up_again_when_only_one_motor_lost_its_address(client, chain):
+    client.post("/api/detect", json={})
+    chain.second.power_cycle()  # the Pi now hears nothing, though the first motor still has address 1
+    assert client.post("/api/connect", json={}).status_code == 200
+    assert client.post("/api/rotator/connect", json={}).status_code == 200
+    assert (chain.first.addr, chain.second.addr) == (1, 2)
+
+
+@pytest.mark.parametrize("which", ["first", "second"])
+def test_reset_in_a_chain_resets_only_that_motor(client, chain, which):
+    client.post("/api/detect", json={})
+    client.post("/api/connect", json={})
+    client.post("/api/rotator/connect", json={})
+    chain.first.pos = chain.first.target = 111
+    chain.second.pos = chain.second.target = 222
+    target, other = (chain.first, chain.second) if which == "first" else (chain.second, chain.first)
+    target.faulted = True
+    resets = (target.log.count("Z"), other.log.count("Z"))
+    path = "/api/reset" if which == "first" else "/api/rotator/reset"
+    r = client.post(path, json={})
+    assert r.status_code == 200 and r.json()["kept_position"], r.json()
+    assert not target.faulted and target.log.count("Z") == resets[0] + 1
+    assert other.log.count("Z") == resets[1] and other.pos == (111 if which == "second" else 222)
+    assert (chain.first.addr, chain.second.addr) == (1, 2)
+    assert client.get("/api/status").json()["slider"]["position"] == 111
+    assert client.get("/api/status").json()["rotator"]["position"] == 222
+
+
+def test_nothing_on_the_adapter(client, rig):
+    rig.buses["/dev/ttyUSB1"] = ChainBus([])
     r = client.post("/api/detect", json={}).json()
     assert [p["device"] for p in r["silent"]] == ["/dev/ttyUSB1"]

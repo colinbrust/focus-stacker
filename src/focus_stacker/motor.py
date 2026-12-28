@@ -1,4 +1,9 @@
-"""Serial connection to a SmartMotor. Motors on the same port share it (an RS-232 chain)."""
+"""Serial connection to a SmartMotor. Motors on the same port share it (an RS-232 daisy chain).
+
+On an RS-232 chain the Pi talks to the first motor, each motor passes what it receives on to the
+next (once it has ECHO), and the last one talks back to the Pi. A motor has no address and no ECHO
+after a power-up or reset (Z), so until the chain is set up again the Pi hears nothing at all.
+"""
 import threading
 import time
 
@@ -17,6 +22,7 @@ class BadReplyError(Exception):
 
 GLOBAL = 0                    # address byte 128 + 0 reaches every motor on the port
 PROBE_ADDRESSES = range(1, 5)  # addresses checked before giving a motor its address back
+BOOT_S = 1.5                   # time a motor takes to start again after Z
 
 _ports: dict[str, list] = {}   # port -> [Serial, lock, number of motors using it]
 _ports_lock = threading.Lock()
@@ -37,9 +43,11 @@ class Motor:
     def connected(self) -> bool:
         return self.ser is not None
 
-    def connect(self, recover: bool = True):
-        """Open the port and check the motor answers. With recover, a motor that lost its
-        address (a reset or power cycle clears it) is given it again if it is alone on the port."""
+    def connect(self, recover: bool = True, chain: bool = False):
+        """Open the port and check the motor answers. With recover, a motor that lost its address
+        (a reset or power cycle clears it) gets it again: SADDR if it is alone on the port, or the
+        whole chain is set up again if nothing on the port answers. chain: the port is known to
+        have several motors, so never send a lone motor's SADDR."""
         if self.ser:
             return
         if self.port == "sim":
@@ -59,7 +67,7 @@ class Motor:
             try:
                 self.report_int("RP")
             except BadReplyError:
-                if not (recover and self.port != "sim" and self.recover_address()):
+                if not (recover and self.port != "sim" and self.recover_address(chain)):
                     raise
         except BadReplyError:
             self.disconnect()
@@ -85,21 +93,52 @@ class Motor:
             else:
                 ser.close()
 
-    def recover_address(self) -> bool:
-        """Give this motor its address again if it has none and is alone on the port.
+    def recover_address(self, chain: bool = False, setup_chain: bool = True) -> bool:
+        """Give this motor its address again. False if another motor answers (a working chain
+        without this address: leave it alone) or if it still doesn't answer.
 
-        A SmartMotor without an address ignores commands for address 1 and only obeys ones sent to
-        every motor. That is only safe to use when no other motor shares the port, so first check
-        that nothing answers at the other usual addresses.
+        A lone motor without an address still answers commands sent to every motor, so it is just
+        given its address. On a chain that isn't set up, nothing answers at all; then the chain is
+        set up again from scratch (which resets every motor on it).
         """
         for a in PROBE_ADDRESSES:
             if a != self.addr and self._answers(a):
-                return False  # another motor on this port: a daisy chain, leave it alone
-        if not self._answers(GLOBAL):
-            return False
-        self.send(f"SADDR{self.addr}", addr=GLOBAL)
-        time.sleep(0.05)
+                return False
+        if not chain and self._answers(GLOBAL):
+            self.send(f"SADDR{self.addr}", addr=GLOBAL)
+            time.sleep(0.05)
+        elif setup_chain:
+            self.setup_chain()
         return self._answers(self.addr)
+
+    def claim_address(self, addr: int):
+        """Give address addr to the first motor on the chain that has none, and turn its ECHO on.
+        Motors that have an address sleep meanwhile, so the SADDR sent to every motor passes
+        through them (they still echo) to the first one without. Harmless if none lacks one."""
+        for a in PROBE_ADDRESSES:
+            self.send("SLEEP", addr=a)
+        self.send(f"SADDR{addr}", addr=GLOBAL)
+        self.send("ECHO", addr=addr)
+        self.send("WAKE", addr=GLOBAL)
+        time.sleep(0.05)
+
+    def setup_chain(self):
+        """Reset every motor on the port and number them 1, 2, ... from the one the Pi talks to.
+
+        The first Z reaches the first motor, and the ones after it only if they already echo. So
+        ECHO is then sent to every motor once per possible motor (each one turns on the echo of
+        the next), and a second Z reaches them all. Then each gets its address in chain order,
+        which is the same after every power-up.
+        """
+        self.send("Z", addr=GLOBAL)
+        time.sleep(BOOT_S)
+        for _ in PROBE_ADDRESSES:
+            self.send("ECHO", addr=GLOBAL)
+            time.sleep(0.05)
+        self.send("Z", addr=GLOBAL)
+        time.sleep(BOOT_S)
+        for a in PROBE_ADDRESSES:
+            self.claim_address(a)
 
     def _answers(self, addr: int) -> bool:
         try:
@@ -122,9 +161,9 @@ class Motor:
             while time.time() < end:
                 chunk = ser.read(ser.in_waiting or 1)
                 out += chunk
-                if out.endswith(b"\r") and (not chunk or (until and until(_text(out)))):
+                if out.endswith(b"\r") and (not chunk or (until and until(_reply(out, cmds)))):
                     break
-            return _text(out)
+            return _reply(out, cmds)
 
     def report_int(self, cmd: str) -> int:
         # Return as soon as a number arrives, not after the read timeout: finding the
@@ -138,6 +177,12 @@ class Motor:
 
 def _text(raw: bytes) -> str:
     return raw.decode(errors="ignore").replace("\x81", "").strip()
+
+
+def _reply(raw: bytes, cmds: str) -> str:
+    """The reply without the copy of the command that motors with ECHO send back."""
+    txt, cmd = _text(raw), cmds.strip()
+    return txt[len(cmd):].strip() if cmd and txt.startswith(cmd) else txt
 
 
 def _last_int(txt: str) -> int | None:

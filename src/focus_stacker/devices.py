@@ -44,8 +44,24 @@ def find_adapter(saved: dict, ports: list) -> str | None:
     return same[0].device if same else None
 
 
-def probe(device: str, baud: int) -> list[dict]:
-    """Motors answering on one port, by address."""
+def probe(device: str, baud: int, chain: bool = False) -> list[dict]:
+    """Motors answering on one port, by address. If none answers, a lone motor is given address 1,
+    or a daisy chain is set up (addresses 1, 2, ... in chain order). chain: the port is known to
+    have several motors."""
+    found = _answering(device, baud)
+    if found:
+        return found
+    m = Motor(device, baud, DETECT_ADDRESSES[0], f"{device} address {DETECT_ADDRESSES[0]}")
+    try:
+        m.connect(chain=chain)  # nothing answered, so this never renames a working motor
+    except (BadReplyError, SerialException, OSError):
+        pass
+    finally:
+        m.disconnect()
+    return [f | {"readdressed": True} for f in _answering(device, baud)]
+
+
+def _answering(device: str, baud: int) -> list[dict]:
     found = []
     for addr in DETECT_ADDRESSES:
         m = Motor(device, baud, addr, f"{device} address {addr}")
@@ -58,16 +74,6 @@ def probe(device: str, baud: int) -> list[dict]:
             m.disconnect()
     if len(found) == len(DETECT_ADDRESSES):  # a motor that answers to every address
         found = [found[0] | {"any_address": True}]
-    if not found:  # a motor without an address (after a reset or power cycle) answers none of them
-        m = Motor(device, baud, DETECT_ADDRESSES[0], f"{device} address {DETECT_ADDRESSES[0]}")
-        try:
-            m.connect()  # gives it the address if it is alone on the port
-            found.append({"address": m.addr, "firmware": m.send("RSP", reply=True),
-                          "position": m.report_int("RP"), "readdressed": True})
-        except (BadReplyError, SerialException, OSError):
-            pass
-        finally:
-            m.disconnect()
     return found
 
 

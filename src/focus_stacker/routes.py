@@ -11,6 +11,7 @@ from . import config
 from . import camera as cameras
 from .axes import Axis
 from .devices import DeviceStore, adapter, find_adapter, probe, usb_ports
+from . import motor as motor_module
 from .motor import BadReplyError, Motor, NotConnectedError
 from .protocol import COUNTS_PER_REV, MODEL, decode_status, velocity_accel
 from .programs import ProgramStore
@@ -61,7 +62,7 @@ def connect_axis(axis: Axis):
     if not axis.motor.port:
         raise NotConnectedError(f"The {axis.key} isn't assigned to a motor yet. Click Detect and choose "
                                 f"which motor is the {axis.key}.")
-    axis.motor.connect(recover=not shares_port(axis))
+    axis.motor.connect(chain=shares_port(axis))
 
 
 for _axis in AXES:
@@ -179,27 +180,48 @@ def axis_routes(axis: Axis, settings_model) -> APIRouter:
                 before = m.report_int("RP")
             except BadReplyError:
                 before = None
-            m.send("Z")
-            time.sleep(0.5)
-            deadline = time.monotonic() + RESET_WAIT_S
-            while True:
-                try:
-                    m.report_int("RP")
-                    break
-                except BadReplyError:
-                    # The reset clears the motor's address; give it back once it is up again
-                    if not shares_port(axis) and m.recover_address():
-                        break
-                    if time.monotonic() > deadline:
-                        raise BadReplyError(
-                            f"{axis.label} did not answer after the reset. If other motors share its "
-                            "adapter (a daisy chain), the reset cleared its address and the app can't "
-                            "give it back: power-cycle it and set the addresses with SmartMotor Playground.")
-                    time.sleep(0.2)
+            if shares_port(axis):
+                _reset_in_chain(axis)
+            else:
+                _reset_alone(axis)
             if before is not None:
                 m.send(f"O={before}")  # the reset starts counting from 0; keep the old numbering
             return {"position": m.report_int("RP"), "status_word": m.report_int("RW"),
                     "kept_position": before is not None}
+
+    def _reset_alone(axis):
+        m.send("Z")
+        time.sleep(0.5)
+        deadline = time.monotonic() + RESET_WAIT_S
+        while True:
+            try:
+                m.report_int("RP")
+                return
+            except BadReplyError:
+                # The reset clears the motor's address; give it back once it is up again
+                if m.recover_address(setup_chain=False):
+                    return
+                if time.monotonic() > deadline:
+                    raise BadReplyError(f"{axis.label} did not answer after the reset. Power-cycle it, "
+                                        "then Connect.")
+                time.sleep(0.2)
+
+    def _reset_in_chain(axis):
+        # The reset clears this motor's address and ECHO, which cuts the Pi off from the whole
+        # chain. The other motors keep theirs, so only this one is given its address again.
+        m.send("Z")
+        time.sleep(motor_module.BOOT_S)
+        deadline = time.monotonic() + RESET_WAIT_S
+        while True:
+            m.claim_address(m.addr)
+            try:
+                m.report_int("RP")
+                return
+            except BadReplyError:
+                if time.monotonic() > deadline:
+                    raise BadReplyError(f"{axis.label} did not answer after the reset. Switch both motors "
+                                        "off and on together, then Connect.")
+                time.sleep(0.3)
 
     @r.post("/raw")
     def raw(cmd: Raw):
@@ -288,7 +310,8 @@ def detect():
         found = []
         for p in ports:
             info = adapter(p)
-            for mot in probe(p.device, config.BAUD):
+            chain = sum(find_adapter(v, [p]) == p.device for v in saved.values()) > 1
+            for mot in probe(p.device, config.BAUD, chain):
                 used = [k for k, v in saved.items()
                         if find_adapter(v, [p]) == p.device and v["address"] == mot["address"]]
                 found.append(info | mot | {"assigned": used[0] if used else None})
@@ -297,6 +320,12 @@ def detect():
             _assign(Assign(axis="slider", device=found[0]["device"], address=found[0]["address"]), ports)
             found[0]["assigned"] = "slider"
             message = "One motor found; it is now the slider."
+        elif not saved and len(found) == 2:  # two motors: guess, and say how to check
+            for axis_key, mot in zip(("slider", "rotator"), found):
+                _assign(Assign(axis=axis_key, device=mot["device"], address=mot["address"]), ports)
+                mot["assigned"] = axis_key
+            message = ("Two motors found. Guessed which is which: use Nudge to check, and swap them "
+                       "here if it's wrong.")
         elif set(saved) == {"slider"} and len(found) == 2 and [m["assigned"] for m in found].count("slider") == 1:
             new = next(m for m in found if not m["assigned"])  # the slider is known: the other is the rotator
             if not rotator.motor.connected:
@@ -348,7 +377,7 @@ def nudge(n: Nudge):
     """Move a motor a little and back, to see which one it is."""
     with runner.manual_control():
         m = Motor(n.device, config.BAUD, n.address, f"{n.device} address {n.address}")
-        m.connect()
+        m.connect(recover=False)  # Detect has given it its address
         try:
             if decode_status(m.report_int("RW"))["Excessive Position Error"]:
                 raise HTTPException(409, "That motor has a position-error fault. Reset it first.")
