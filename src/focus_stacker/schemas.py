@@ -43,6 +43,18 @@ class Raw(BaseModel):
     command: str
 
 
+class Assign(BaseModel):
+    """Use the motor at device/address as the slider or the rotator; device None forgets it."""
+    axis: Literal["slider", "rotator"]
+    device: str | None = None
+    address: int = Field(1, ge=1, le=120)
+
+
+class Nudge(BaseModel):
+    device: str
+    address: int = Field(ge=1, le=120)
+
+
 class Program(BaseModel):
     """Every interval_s, go to start then to stop. No new run begins after duration_s."""
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)

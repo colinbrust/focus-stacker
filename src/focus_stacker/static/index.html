@@ -65,6 +65,9 @@
   .summary { background:#15181c; border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin:0 0 14px; font-size:14px; }
   .summary.bad { border-color:var(--red); color:var(--red); }
   .summary b { color:var(--amber); }
+  button.warn { background:var(--amber); border-color:var(--amber); color:#2a1d00; font-weight:700; }
+  #detectPanel { display:none; margin:12px 16px 0; } #detectPanel.show { display:block; }
+  #detectTbl td:first-child { width:auto; } #detectTbl select { width:auto; }
   aside h3 { font-size:13px; margin:0 0 6px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
 </style>
 </head>
@@ -75,6 +78,7 @@
     <button data-connect="slider" class="primary">Connect</button></div>
   <div class="conn"><small>Rotator</small><span id="rotator_online" class="pill">Offline</span>
     <button data-connect="rotator" class="primary">Connect</button></div>
+  <button id="detectBtn" title="Find the motors on the USB serial adapters">Detect</button>
   <span style="flex:1"></span>
   <button class="danger big" data-act="estop" title="Abrupt stop, both motors (S)">S</button>
   <button class="big" data-act="off" title="Both motors off">OFF</button>
@@ -82,6 +86,14 @@
 <div id="jobBar"><span id="jobStatus" style="flex:1"></span><progress id="jobProg" max="1" value="0"></progress>
   <button class="small" data-act="stop">Stop</button></div>
 <div id="err"></div>
+<div id="detectPanel" class="card">
+  <div class="row"><b>Motors on USB adapters</b><span class="hint" id="detectMsg"></span><span style="flex:1"></span>
+    <button class="small" id="detectAgain">Detect again</button><button class="small" id="detectClose">Close</button></div>
+  <table id="detectTbl" style="margin-top:8px"></table>
+  <p class="hint" style="margin-bottom:0">Pick which motor is the slider and which the rotator. <b>Nudge</b> turns a motor a
+    little and back so you can see which one it is. The choice is remembered by adapter, so it survives reboots
+    and replugging into the same USB socket. Disconnect a motor before changing what it is.</p>
+</div>
 
 <main>
   <section class="card">
@@ -330,11 +342,13 @@
     <label>Status word <span id="sw"></span></label>
     <div class="flags" id="flags"></div>
     <button data-act="clear" style="width:100%;margin-top:10px">Clear Flags (ZS)</button>
+    <button data-reset="slider" style="width:100%;margin-top:6px" title="Like a power cycle (Z); keeps the position numbering">Reset Motor</button>
     <label style="margin-top:14px"><input type="checkbox" id="softLimits" checked> Software limits enabled</label>
     <h3 style="margin-top:22px">Rotator</h3>
     <label>Status word <span id="r_sw"></span></label>
     <div class="flags" id="r_flags"><span class="hint">Not connected</span></div>
     <button data-act="clear" data-axis="rotator" style="width:100%;margin-top:10px">Clear Flags (ZS)</button>
+    <button data-reset="rotator" style="width:100%;margin-top:6px" title="Like a power cycle (Z); keeps the position numbering">Reset Motor</button>
   </aside>
 </main>
 
@@ -453,6 +467,14 @@ async function poll() {
       a.position = x.connected && !x.error ? x.position : null;
     }
     const sl = s.slider, ro = s.rotator;
+    for (const [axis, x] of [["slider", sl], ["rotator", ro]]) {
+      const fault = x.flags && FAULTS.some(f => x.flags[f]);
+      const b = document.querySelector(`[data-reset=${axis}]`);
+      b.classList.toggle("warn", !!fault);
+      b.textContent = fault ? "Reset Motor (fault)" : "Reset Motor";
+    }
+    $("detectBtn").style.display = s.simulated ? "none" : "";
+    assignments = s.assignments;
     if (sl.position != null) {
       $("pos").textContent = sl.position; place($("dot"), sl.position);
       $("sw").textContent = "(" + sl.status_word + ")"; $("flags").innerHTML = flagsHtml(sl);
@@ -538,9 +560,64 @@ document.querySelectorAll(".jog").forEach(b => {
 $("vGo").onclick = () => startMotion(AXES[$("vAxis").value].path + "velocity",
   {rpm: Number($("vRpm").value), accel: Number($("vAcc").value)});
 
+// Reset and Detect
+const FAULTS = ["Excessive Position Error", "Excessive Temperature", "Peak Over Current"];
+let assignments = {};
+
+document.querySelectorAll("[data-reset]").forEach(b => b.onclick = async () => {
+  const axis = b.dataset.reset;
+  if (!confirm(`Reset the ${axis} motor? This is like switching it off and on: it clears faults ` +
+               "(the red light). It does not move, and keeps its position numbering.")) return;
+  b.disabled = true;
+  try { await api(AXES[axis].path + "reset", {}); } finally { b.disabled = false; }
+});
+
+async function detect() {
+  $("detectPanel").classList.add("show");
+  $("detectMsg").textContent = " Searching…";
+  $("detectTbl").innerHTML = "";
+  try {
+    const r = await api("detect", {});
+    $("detectMsg").textContent = " " + (r.message || (r.motors.length ? `${r.motors.length} found.` :
+      r.ports.length ? `No motor answered on ${r.ports.map(p => p.device).join(", ")}.` : "No USB serial adapters found."));
+    renderDetect(r.motors);
+  } catch (e) { $("detectMsg").textContent = ""; }
+}
+
+function renderDetect(motors) {
+  $("detectTbl").innerHTML = motors.map((m, i) => `<tr>
+    <td>${m.description || "USB serial"}<br><span class="hint">${m.device}${m.serial_number ? " · serial " + m.serial_number : ""}</span></td>
+    <td>address ${m.address}${m.any_address ? " (answers any)" : ""}<br><span class="hint">at ${m.position} counts</span></td>
+    <td class="hint">${m.firmware || ""}</td>
+    <td><select data-motor="${i}"><option value="">not used</option>
+      <option value="slider" ${m.assigned === "slider" ? "selected" : ""}>Slider</option>
+      <option value="rotator" ${m.assigned === "rotator" ? "selected" : ""}>Rotator</option></select></td>
+    <td><button class="small" data-nudge="${i}">Nudge</button></td></tr>`).join("");
+  $("detectTbl").querySelectorAll("[data-motor]").forEach(sel => sel.onchange = async () => {
+    const m = motors[sel.dataset.motor], prev = m.assigned;
+    try {
+      if (sel.value) await api("assign", {axis: sel.value, device: m.device, address: m.address});
+      else if (prev) await api("assign", {axis: prev, device: null});
+      motors.forEach(x => { if (x !== m && x.assigned === sel.value) x.assigned = null; });
+      m.assigned = sel.value || null;
+    } catch (e) { sel.value = prev || ""; }
+    renderDetect(motors);
+  });
+  $("detectTbl").querySelectorAll("[data-nudge]").forEach(b => b.onclick = async () => {
+    const m = motors[b.dataset.nudge];
+    b.disabled = true;
+    try { await api("nudge", {device: m.device, address: m.address}); } finally { b.disabled = false; }
+  });
+}
+
+$("detectBtn").onclick = detect;
+$("detectAgain").onclick = detect;
+$("detectClose").onclick = () => $("detectPanel").classList.remove("show");
+
 // Background job
 const MOTION_BTNS = ".jog, #goBtn, #toLeft, #toRight, #toZero, #vGo, #sendBtn, #findBtn, #applyBtn, #r_applyBtn, " +
-  "#r_goBtn, #r_stepFwd, #r_stepBack, #s_start_btn, #c_start_btn, #s_test, #c_rec, [data-act=zero], [data-act=clear]";
+  "#r_goBtn, #r_stepFwd, #r_stepBack, #s_start_btn, #c_start_btn, #s_test, #c_rec, [data-act=zero], [data-act=clear], " +
+  "[data-reset], #detectBtn, #detectAgain, [data-nudge]";
 
 function duration(s) {
   s = Math.max(0, Math.round(s));

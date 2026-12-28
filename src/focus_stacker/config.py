@@ -18,6 +18,8 @@ ROTATOR_BAUD = int(os.environ.get("SM_ROTATOR_BAUD", str(BAUD)))
 ROTATOR_ADDR = int(os.environ.get("SM_ROTATOR_ADDR", "2"))
 
 PROGRAMS_FILE = Path(os.environ.get("SM_PROGRAMS", "programs.json"))
+DEVICES_FILE = Path(os.environ.get("SM_DEVICES", "devices.json"))  # which adapter is which motor, set by Detect
+SIMULATED = PORT == "sim"
 
 # Camera lines. "dummy" only logs; "gpio" drives the Pi's pins (BCM numbers).
 HARDWARE = os.environ.get("FS_HARDWARE", "dummy")

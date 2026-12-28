@@ -62,6 +62,12 @@ class SimMotor:
             self.target = int(self.pos)
             self.vel = 0
             self.on = c != "OFF"
+        elif c == "Z":  # reset as if powered off and on: counts start again from 0 here
+            shift = -self.pos
+            self.pos = self.target = 0
+            self.vel, self.mode, self.on = 0, "P", True
+            if self.stops:
+                self.stops = (self.stops[0] + shift, self.stops[1] + shift)
         elif c.startswith("O="):  # renumber: the current position becomes this
             shift = int(c[2:]) - self.pos
             self.pos += shift

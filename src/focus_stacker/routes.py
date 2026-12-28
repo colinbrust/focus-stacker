@@ -3,17 +3,20 @@
 Slider commands are at /api/..., rotator commands at /api/rotator/.... Stop, S and OFF go
 to every connected motor.
 """
-from fastapi import APIRouter
+import time
+
+from fastapi import APIRouter, HTTPException
 
 from . import config
 from . import camera as cameras
 from .axes import Axis
-from .motor import Motor, NotConnectedError
+from .devices import DeviceStore, adapter, find_adapter, probe, usb_ports
+from .motor import BadReplyError, Motor, NotConnectedError
 from .protocol import COUNTS_PER_REV, MODEL, decode_status, velocity_accel
 from .programs import ProgramStore
 from .runner import ProgramRunner
-from .schemas import (ContinuousShot, Jog, Move, Program, Raw, RotatorSettings, Settings, SmsShot,
-                      Velocity)
+from .schemas import (Assign, ContinuousShot, Jog, Move, Nudge, Program, Raw, RotatorSettings, Settings,
+                      SmsShot, Velocity)
 from .shots import plan_continuous, plan_sms, start_continuous, start_sms
 from .simulator import SIM_STOPS
 
@@ -28,8 +31,29 @@ rotator_settings = {"velocity": 5.0, "fast_velocity": 60.0, "accel": 10.0, "coun
 slider = Axis("slider", motor, settings)
 rotator = Axis("rotator", rotator_motor, rotator_settings)
 AXES = (slider, rotator)
+for _axis in AXES:
+    try:
+        use_saved_adapter(_axis)
+    except Exception:
+        pass  # reported when connecting
 
 store = ProgramStore(config.PROGRAMS_FILE)
+devices = DeviceStore(config.DEVICES_FILE)
+RESET_WAIT_S = 5.0   # how long a reset motor gets to answer again
+
+
+def use_saved_adapter(axis: Axis, ports=None) -> dict | None:
+    """Point the motor at the adapter Detect assigned to it, wherever it is plugged in now."""
+    saved = devices.load().get(axis.key)
+    if config.SIMULATED or not saved:
+        return None
+    device = find_adapter(saved, usb_ports() if ports is None else ports)
+    if device is None:
+        raise NotConnectedError(f"The {axis.key}'s adapter ({saved.get('description') or saved.get('device')}) "
+                                "isn't plugged in. Plug it in, or run Detect.")
+    axis.motor.port, axis.motor.addr = device, saved["address"]
+    return saved
+
 runner = ProgramRunner(slider, rotator)
 sony, red = cameras.build()
 
@@ -68,6 +92,8 @@ def axis_routes(axis: Axis, settings_model) -> APIRouter:
 
     @r.post("/connect")
     def connect():
+        if not m.connected:
+            use_saved_adapter(axis)
         m.connect()
         return {"connected": True, "port": m.port}
 
@@ -131,6 +157,30 @@ def axis_routes(axis: Axis, settings_model) -> APIRouter:
                 "encoder_counts_per_rev": COUNTS_PER_REV,
                 "firmware_reply": m.send("RSP", reply=True)}
 
+    @r.post("/reset")
+    def reset():
+        """Like a power cycle (Z): clears a fault the motor won't otherwise let go of. Keeps the numbering."""
+        with runner.manual_control():
+            try:
+                before = m.report_int("RP")
+            except BadReplyError:
+                before = None
+            m.send("Z")
+            time.sleep(0.5)
+            deadline = time.monotonic() + RESET_WAIT_S
+            while True:
+                try:
+                    m.report_int("RP")
+                    break
+                except BadReplyError:
+                    if time.monotonic() > deadline:
+                        raise BadReplyError(f"{axis.label} did not answer after the reset. Power-cycle it.")
+                    time.sleep(0.2)
+            if before is not None:
+                m.send(f"O={before}")  # the reset starts counting from 0; keep the old numbering
+            return {"position": m.report_int("RP"), "status_word": m.report_int("RW"),
+                    "kept_position": before is not None}
+
     @r.post("/raw")
     def raw(cmd: Raw):
         with runner.manual_control():
@@ -146,6 +196,7 @@ router.include_router(axis_routes(rotator, RotatorSettings), prefix="/rotator")
 @router.get("/status")
 def status():
     return {"slider": axis_status(slider), "rotator": axis_status(rotator), "job": runner.status(),
+            "simulated": config.SIMULATED, "assignments": _assignments(),
             "camera": {"hardware": config.HARDWARE, "red_trigger": config.RED_TRIGGER,
                        "recording": red.recording, "photos": sony.photos}}
 
@@ -198,6 +249,89 @@ def delete_program(name: str):
 def start_program(name: str):
     runner.start(store.get(name))
     return runner.status()
+
+
+# Finding motors
+
+def _assignments() -> dict:
+    return {k: v for k, v in devices.load().items() if k in ("slider", "rotator")}
+
+
+@router.post("/detect")
+def detect():
+    """Probe every USB serial adapter for motors. Remembers nothing until a motor is assigned."""
+    if config.SIMULATED:
+        raise HTTPException(409, "Detect finds real motors; this server is simulating them (SM_PORT=sim)")
+    with runner.manual_control():
+        ports = usb_ports()
+        saved = _assignments()
+        found = []
+        for p in ports:
+            info = adapter(p)
+            for mot in probe(p.device, config.BAUD):
+                used = [k for k, v in saved.items()
+                        if find_adapter(v, [p]) == p.device and v["address"] == mot["address"]]
+                found.append(info | mot | {"assigned": used[0] if used else None})
+        message = ""
+        if not saved and len(found) == 1:  # only one motor: it must be the slider
+            _assign(Assign(axis="slider", device=found[0]["device"], address=found[0]["address"]), ports)
+            found[0]["assigned"] = "slider"
+            message = "One motor found; it is now the slider."
+        for axis in AXES:  # re-point assigned motors at wherever their adapters are now
+            if not axis.motor.connected:
+                try:
+                    use_saved_adapter(axis, ports)
+                except NotConnectedError:
+                    pass
+        return {"ports": [adapter(p) for p in ports], "motors": found, "message": message}
+
+
+def _assign(a: Assign, ports=None):
+    axis = slider if a.axis == "slider" else rotator
+    if axis.motor.connected:
+        raise HTTPException(409, f"Disconnect the {a.axis} first")
+    data = devices.load()
+    if a.device is None:
+        data.pop(a.axis, None)
+    else:
+        ports = usb_ports() if ports is None else ports
+        match = [p for p in ports if p.device == a.device]
+        if not match:
+            raise HTTPException(404, f"No USB serial adapter at {a.device}")
+        other = "rotator" if a.axis == "slider" else "slider"
+        mine = adapter(match[0]) | {"address": a.address}
+        if other in data and find_adapter(data[other], match) == a.device and data[other]["address"] == a.address:
+            if (slider if other == "slider" else rotator).motor.connected:
+                raise HTTPException(409, f"That motor is the connected {other}")
+            data.pop(other)  # a motor is one or the other
+        data[a.axis] = mine
+        axis.motor.port, axis.motor.addr = a.device, a.address
+    devices.save(data)
+    return _assignments()
+
+
+@router.post("/assign")
+def assign(a: Assign):
+    with runner.manual_control():
+        return _assign(a)
+
+
+@router.post("/nudge")
+def nudge(n: Nudge):
+    """Move a motor a little and back, to see which one it is."""
+    with runner.manual_control():
+        m = Motor(n.device, config.BAUD, n.address, f"{n.device} address {n.address}")
+        m.connect()
+        try:
+            if decode_status(m.report_int("RW"))["Excessive Position Error"]:
+                raise HTTPException(409, "That motor has a position-error fault. Reset it first.")
+            pos = m.report_int("RP")
+            for target in (pos + 60, pos):
+                m.send(f"MP {velocity_accel(5, 10)} P={target} G")
+                time.sleep(0.8)
+        finally:
+            m.disconnect()
+    return {"ok": True}
 
 
 # Shots

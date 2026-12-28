@@ -13,12 +13,32 @@ Without hardware (simulated motor):
 
 Then open http://127.0.0.1:8000 and click **Connect** for each motor.
 
-With a motor, reachable from other devices on the network:
+With motors, reachable from other devices on the network:
 
-    SM_PORT=/dev/ttyUSB0 uv run uvicorn focus_stacker.app:app --host 0.0.0.0 --port 8000
+    FS_HARDWARE=gpio uv run uvicorn focus_stacker.app:app --host 0.0.0.0 --port 8000
 
 Then open `http://<pi-ip>:8000`. On a Mac the port looks like `/dev/tty.usbserial-XXXX`.
-On the Pi, add `FS_HARDWARE=gpio` to drive the camera pins; without it they are only logged.
+`FS_HARDWARE=gpio` drives the camera pins; without it they are only logged.
+
+### Finding the motors
+
+Click **Detect** in the header. It asks every USB serial adapter for motors at addresses 1 to 4
+and lists what answers. If there is only one motor, it becomes the slider. With two, pick which
+is which (**Nudge** turns a motor a little and back so you can tell), then **Connect** each one.
+
+The choice is saved in `devices.json` with each adapter's USB serial number and the USB socket it
+is in, so it is found again after a reboot even if `/dev/ttyUSB0` and `/dev/ttyUSB1` swap. If two
+adapters report the same serial number (some cheap ones do), keep each in the same USB socket.
+Once a motor is assigned, `SM_PORT` / `SM_ROTATOR_PORT` are ignored for it.
+
+### Reset Motor
+
+After a fault (red light), **Reset Motor** in the sidebar resets that motor as if it had been
+switched off and on (`Z`). The light goes back to green, the motor doesn't move, and the app
+restores the position numbering, so the limits still apply. A real power cycle restarts the
+numbering at 0 wherever the motor is, so run Find Limits again after one. A reset also puts the
+motor's own settings back to their power-on values. **Clear Flags** (`ZS`) doesn't clear a
+position-error fault, and a plain `G` does but pushes again toward the old target.
 The API has no authentication, so only do this on a network you trust.
 
 ## TODO before running on the real motor
@@ -57,8 +77,15 @@ refused. A bar under the header shows its progress.
 ## Find Limits
 
 Finds the hard stops at each end of the rail. It drives toward the motor end at **Velocity**
-in velocity mode, ignoring the software limits. When the position has moved less than a
-quarter of the planned distance over the last 0.1 s, it treats that as the stop and turns
+in velocity mode, ignoring the software limits, and treats any of these as reaching the stop:
+
+- **stopped moving**: in the last 0.1 s it covered less than a quarter of the planned distance;
+- **slowed down**: in the last 0.3 s it covered less than 80% of the planned distance;
+- **fell behind**: since starting, it is more than 200 counts + 0.1 s of travel + 1% of the
+  distance behind plan.
+
+The encoder is on the motor shaft, so if the coupling, belt, screw or a bumper gives, the shaft
+keeps turning slowly after the carriage has stopped. Only the last two checks see that. Then it turns
 the motor off (`OFF`) so it stops pushing. Resting on that stop, it renumbers the position (`O=-200`)
 so the motor end limit, 200 counts inside the stop, is **0**. Then it does the same toward the far
 end, sets the far end limit 200 counts inside that stop (a positive number: the rail length less
@@ -68,6 +95,8 @@ end, sets the far end limit 200 counts inside that stop (a positive number: the 
   10 counts in the first 0.1 s, which means at least about 3 RPM and 1 rev/s².
 - Stop, S, OFF or Disconnect cancels it. Stopped before reaching the motor end, nothing changes;
   after it, the numbering has changed and the motor end limit is 0, but the far end limit hasn't.
+- The message at the end says which check found each stop. An error says where it was and how
+  it was moving just before.
 - It ends with an error and does not move again if the motor faults, or if position reads
   take longer than 0.25 s, because then it could not see a stall in time.
 - The simulator has hard stops at −4000 and 6000.
@@ -155,13 +184,14 @@ should take. If the job ends for any reason (Stop, a fault, an error), recording
 
 | Variable  | Default        | Meaning                                |
 |-----------|----------------|----------------------------------------|
-| `SM_PORT` | `/dev/ttyUSB0` | Slider serial port, or `sim` for no hardware |
+| `SM_PORT` | `/dev/ttyUSB0` | Slider serial port if Detect hasn't assigned one, or `sim` for no hardware |
 | `SM_BAUD` | `9600`         | Baud rate                              |
 | `SM_ADDR` | `1`            | Slider motor address                   |
 | `SM_ROTATOR_PORT` | same as `SM_PORT` | Rotator serial port, or `sim` |
 | `SM_ROTATOR_BAUD` | same as `SM_BAUD` | |
 | `SM_ROTATOR_ADDR` | `2`     | Rotator motor address                  |
 | `SM_PROGRAMS` | `programs.json` | Where programs are saved          |
+| `SM_DEVICES` | `devices.json` | Which adapter is which motor, set by Detect |
 | `FS_HARDWARE` | `dummy`    | `gpio` to drive the camera pins (on the Pi) |
 | `FS_SONY_FOCUS_GPIO` | `14` | Sony half-press relay (BCM number)    |
 | `FS_SONY_FOCUS_ACTIVE_HIGH` | `0` | `1` if that relay switches on when the pin is high |

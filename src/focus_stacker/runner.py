@@ -23,8 +23,16 @@ SETTLE_S = 2.0        # time allowed to close in on the target once the move has
 MAX_BAD_REPLIES = 3   # consecutive garbled replies before giving up
 
 # Finding the limits
-STALL_WINDOW_S = 0.1      # driving this long without getting anywhere means a hard stop
-STALL_FRACTION = 0.25     # "without getting anywhere": under this share of the planned distance
+# A hard stop is found by any of three checks. The encoder is on the motor shaft, so if anything
+# between it and the carriage gives (coupling, belt, screw, bumper), the shaft keeps turning a
+# little after the carriage stops, and only the second and third checks see it.
+STALL_WINDOW_S = 0.1      # stopped: over this long,
+STALL_FRACTION = 0.25     #   it covered under this share of the planned distance
+SLOW_WINDOW_S = 0.3       # slowed down: over this long,
+SLOW_FRACTION = 0.8       #   it covered under this share of the planned distance
+LAG_COUNTS = 200          # fell behind: since starting, it is this many counts behind plan,
+LAG_SPEED_S = 0.1         #   plus this many seconds of travel at full speed,
+LAG_TRAVEL = 0.01         #   plus this share of the planned travel
 MIN_WINDOW_COUNTS = 10    # the planned distance in the first window must be at least this
 MAX_FIND_RPM = 60
 SAMPLE_S = 0.01           # pause between position reads, so status requests can get in
@@ -199,7 +207,7 @@ class ProgramRunner:
 
     def _find_limits(self, rpm: float, accel: float, cancelled: threading.Event) -> str:
         """The motor end limit becomes 0 and the far end limit a positive count."""
-        self._drive_to_stop(-1, rpm, accel, "seeking motor end", cancelled)
+        _, near = self._drive_to_stop(-1, rpm, accel, "seeking motor end", cancelled)
         low = -LIMIT_MARGIN
         with self.lock:
             if cancelled.is_set():
@@ -207,7 +215,7 @@ class ProgramRunner:
             # Resting on the motor-end stop: number from here, so the limit just inside it is 0
             self.slider.motor.send(f"O={low}")
             self.slider.settings["left_limit"] = 0
-        high = self._drive_to_stop(1, rpm, accel, "seeking far end", cancelled)
+        high, far = self._drive_to_stop(1, rpm, accel, "seeking far end", cancelled)
         if high - low <= 2 * LIMIT_MARGIN:
             raise RuntimeError(f"Hard stops found only {high - low} counts apart. The motor end limit is "
                                "now 0; the far end limit was not changed.")
@@ -215,44 +223,69 @@ class ProgramRunner:
         self.slider.settings.update(left_limit=0, right_limit=right)
         self.move(self.slider.motor, right, rpm, accel, "backing off", cancelled, motor_may_be_off=True)
         return (f"Limits set to 0 and {right}. The hard stops are at {low} and {high}, "
-                f"{high - low} counts apart.")
+                f"{high - low} counts apart (motor end: {near}; far end: {far}).")
 
     def _drive_to_stop(self, direction: int, rpm: float, accel: float, phase: str,
-                       cancelled: threading.Event) -> int:
-        """Drive at rpm until the position stops changing, turn the motor off, return the position."""
+                       cancelled: threading.Event) -> tuple[int, str]:
+        """Drive at rpm until held back, turn the motor off; return the position and which check fired."""
         m = self.slider.motor
+        pos0 = m.report_int("RP")
+        speed = rpm / 60 * COUNTS_PER_REV
         with self.lock:
             if cancelled.is_set():
                 raise Cancelled
             self.phase = phase
             m.send(f"MV {velocity_accel(direction * rpm, accel)} G")
             sent = last = time.monotonic()
-        samples = deque()  # (time, position); the first is the newest one at least a window old
-        while True:
+        samples = deque()  # (time, position) over the last SLOW_WINDOW_S and a bit
+        pos, lag = pos0, 0.0
+
+        def covered(age: float, now: float) -> tuple[float, float] | None:
+            """(distance moved, distance planned) since the newest read at least age old."""
+            for then, old in reversed(samples):
+                if then <= now - age:
+                    return ((pos - old) * direction,
+                            planned_counts(now - sent, rpm, accel) - planned_counts(then - sent, rpm, accel))
+            return None
+
+        def note(now: float) -> str:
+            c = covered(SLOW_WINDOW_S, now) or covered(STALL_WINDOW_S, now)
+            share = f", covering {c[0] / c[1]:.0%} of the planned distance just before" if c and c[1] else ""
+            return f" while {phase}, near {pos}, {lag:.0f} counts behind plan{share}"
+
+        reason = None
+        while not reason:
             # The first read waits a little longer, so the G has turned the motor on
             if cancelled.wait(SAMPLE_S if samples else POLL_S):
                 raise Cancelled
-            pos, _ = self.poll(m, cancelled)
+            try:
+                pos, _ = self.poll(m, cancelled)
+            except _MotorFault as e:
+                raise _MotorFault(f"{e}{note(time.monotonic())}") from None
             now = time.monotonic()
             if now - last > MAX_SAMPLE_GAP_S:
                 raise RuntimeError(f"Position reads took {now - last:.2f} s, too slow to detect "
                                    "a hard stop. Stopped.")
             last = now
             samples.append((now, pos))
-            while len(samples) > 1 and samples[1][0] <= now - STALL_WINDOW_S:
+            while len(samples) > 2 and samples[1][0] <= now - SLOW_WINDOW_S:
                 samples.popleft()
-            then, old = samples[0]
-            if now - then >= STALL_WINDOW_S:
-                planned = planned_counts(now - sent, rpm, accel) - planned_counts(then - sent, rpm, accel)
-                if (pos - old) * direction < STALL_FRACTION * planned:
-                    break
+            planned_total = planned_counts(now - sent, rpm, accel)
+            lag = planned_total - (pos - pos0) * direction
+            stopped, slowed = covered(STALL_WINDOW_S, now), covered(SLOW_WINDOW_S, now)
+            if stopped and stopped[0] < STALL_FRACTION * stopped[1]:
+                reason = "stopped moving"
+            elif slowed and slowed[0] < SLOW_FRACTION * slowed[1]:
+                reason = "slowed down"
+            elif lag > LAG_COUNTS + speed * LAG_SPEED_S + LAG_TRAVEL * planned_total:
+                reason = "fell behind"
         with self.lock:
             if cancelled.is_set():
                 raise Cancelled
             m.send("OFF")  # stop pushing on the hard stop at once
         if cancelled.wait(POLL_S):
             raise Cancelled
-        return m.report_int("RP")
+        return m.report_int("RP"), reason
 
     def wait(self, seconds: float, cancelled: threading.Event):
         if seconds > 0 and cancelled.wait(seconds):

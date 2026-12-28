@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Which USB adapter is which motor, set by Detect (per machine)
+devices.json
+devices.json.tmp

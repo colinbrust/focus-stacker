@@ -1,0 +1,173 @@
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from focus_stacker import config, devices as devices_module, motor as motor_module, routes
+from focus_stacker.app import app
+from focus_stacker.devices import DeviceStore, find_adapter
+from focus_stacker.simulator import SimMotor
+
+
+class BusMotor(SimMotor):
+    def __init__(self):
+        super().__init__()
+        self.log = []
+        self.faulted = False
+
+    def _execute(self, c):
+        self.log.append(c)
+        if c == "RW" and self.faulted:
+            self.buf += b"160\r"  # position error, drive off
+            return
+        if c == "Z":
+            self.faulted = False
+        super()._execute(c)
+
+
+class FakeBus:
+    """An RS-232 port with motors at some addresses: the address byte picks who listens."""
+
+    def __init__(self, motors: dict[int, BusMotor]):
+        self.motors, self.current, self.buf = motors, None, b""
+
+    def write(self, data: bytes):
+        while data and data[0] >= 128:
+            self.current, data = data[0] - 128, data[1:]
+        m = self.motors.get(self.current)
+        if m and data:
+            m.write(data)
+            self.buf += m.buf
+            m.buf = b""
+
+    def read(self, n=1):
+        time.sleep(0.005)
+        out, self.buf = self.buf, b""
+        return out
+
+    @property
+    def in_waiting(self):
+        return len(self.buf)
+
+    def reset_input_buffer(self):
+        self.buf = b""
+
+    def close(self):
+        pass
+
+
+def port(device, serial, location):
+    return SimpleNamespace(device=device, serial_number=serial, location=location, vid=0x0403, pid=0x6001,
+                           description=f"FT232R {serial}")
+
+
+@pytest.fixture
+def rig(monkeypatch, tmp_path):
+    slide, rot = BusMotor(), BusMotor()
+    buses = {"/dev/ttyUSB0": FakeBus({1: slide}), "/dev/ttyUSB1": FakeBus({1: rot})}
+    ports = [port("/dev/ttyUSB0", "A1", "1-1.1"), port("/dev/ttyUSB1", "B2", "1-1.2")]
+    monkeypatch.setattr(motor_module.serial, "Serial", lambda device, baud, timeout: buses[device])
+    monkeypatch.setattr(devices_module.list_ports, "comports", lambda: ports)
+    monkeypatch.setattr(config, "SIMULATED", False)
+    monkeypatch.setattr(routes, "devices", DeviceStore(tmp_path / "devices.json"))
+    monkeypatch.setattr(routes, "RESET_WAIT_S", 1.0)
+    for m in (routes.motor, routes.rotator_motor):
+        monkeypatch.setattr(m, "port", "/dev/nothing")
+    yield SimpleNamespace(slide=slide, rot=rot, buses=buses, ports=ports)
+    for m in (routes.motor, routes.rotator_motor):
+        m.disconnect()
+
+
+@pytest.fixture
+def client(rig):
+    return TestClient(app)
+
+
+def test_detect_finds_both_and_assignments_survive_renumbering(client, rig):
+    r = client.post("/api/detect", json={}).json()
+    assert [(m["device"], m["address"], m["assigned"]) for m in r["motors"]] == [
+        ("/dev/ttyUSB0", 1, None), ("/dev/ttyUSB1", 1, None)]
+    assert r["message"] == ""  # two motors: the user says which is which
+    assert client.post("/api/nudge", json={"device": "/dev/ttyUSB1", "address": 1}).status_code == 200
+    assert "P=60" in rig.rot.log and "P=60" not in rig.slide.log
+    client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
+    client.post("/api/assign", json={"axis": "rotator", "device": "/dev/ttyUSB1", "address": 1})
+    saved = routes.devices.load()
+    assert saved["slider"]["serial_number"] == "A1" and saved["rotator"]["serial_number"] == "B2"
+
+    # Next boot, Linux numbers the adapters the other way round
+    rig.ports[0].device, rig.ports[1].device = "/dev/ttyUSB1", "/dev/ttyUSB0"
+    rig.buses["/dev/ttyUSB0"], rig.buses["/dev/ttyUSB1"] = rig.buses["/dev/ttyUSB1"], rig.buses["/dev/ttyUSB0"]
+    assert client.post("/api/connect", json={}).status_code == 200
+    assert client.post("/api/rotator/connect", json={}).status_code == 200
+    assert routes.motor.port == "/dev/ttyUSB1" and routes.rotator_motor.port == "/dev/ttyUSB0"
+    client.post("/api/move", json={"position": 123})
+    assert "P=123" in rig.slide.log and "P=123" not in rig.rot.log
+
+
+def test_single_motor_becomes_the_slider(client, rig):
+    rig.ports.pop()
+    r = client.post("/api/detect", json={}).json()
+    assert r["message"] == "One motor found; it is now the slider."
+    assert r["motors"][0]["assigned"] == "slider"
+    assert client.post("/api/connect", json={}).status_code == 200
+
+
+def test_daisy_chain_addresses(client, rig):
+    rig.buses["/dev/ttyUSB0"].motors[2] = rig.buses["/dev/ttyUSB1"].motors.pop(1)
+    rig.ports.pop()
+    found = client.post("/api/detect", json={}).json()["motors"]
+    assert [(m["device"], m["address"]) for m in found] == [("/dev/ttyUSB0", 1), ("/dev/ttyUSB0", 2)]
+
+
+def test_motor_without_address_listed_once(client, rig):
+    m = rig.buses["/dev/ttyUSB0"].motors[1]
+    rig.buses["/dev/ttyUSB0"].motors.update({a: m for a in (2, 3, 4)})
+    rig.ports.pop()
+    found = client.post("/api/detect", json={}).json()["motors"]
+    assert len(found) == 1 and found[0]["any_address"]
+
+
+def test_one_motor_cannot_be_both(client, rig):
+    client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
+    client.post("/api/assign", json={"axis": "rotator", "device": "/dev/ttyUSB0", "address": 1})
+    assert set(routes.devices.load()) == {"rotator"}
+
+
+def test_unplugged_adapter_is_reported(client, rig):
+    client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
+    rig.ports.pop(0)
+    r = client.post("/api/connect", json={})
+    assert r.status_code == 409 and "isn't plugged in" in r.json()["detail"]
+
+
+def test_assign_refused_while_connected(client, rig):
+    client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
+    client.post("/api/connect", json={})
+    r = client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB1", "address": 1})
+    assert r.status_code == 409
+
+
+def test_find_adapter_by_socket_when_serial_numbers_match():
+    ports = [port("/dev/ttyUSB0", "SAME", "1-1.2"), port("/dev/ttyUSB1", "SAME", "1-1.1")]
+    saved = {"serial_number": "SAME", "vid": 0x0403, "pid": 0x6001, "location": "1-1.1", "device": "/dev/ttyUSB0"}
+    assert find_adapter(saved, ports) == "/dev/ttyUSB1"
+
+
+def test_reset_clears_fault_and_keeps_position(client, rig):
+    client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
+    client.post("/api/connect", json={})
+    rig.slide.pos = rig.slide.target = 4321
+    rig.slide.faulted = True
+    assert client.get("/api/status").json()["slider"]["flags"]["Excessive Position Error"]
+    r = client.post("/api/reset", json={}).json()
+    assert r == {"position": 4321, "status_word": 0, "kept_position": True}
+    assert rig.slide.log.index("Z") < rig.slide.log.index("O=4321")
+
+
+def test_nudge_refuses_a_faulted_motor(client, rig):
+    rig.slide.faulted = True
+    r = client.post("/api/nudge", json={"device": "/dev/ttyUSB0", "address": 1})
+    assert r.status_code == 409 and "Reset it first" in r.json()["detail"]
+    assert "G" not in rig.slide.log
