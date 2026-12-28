@@ -16,9 +16,9 @@ from .motor import BadReplyError, Motor, NotConnectedError
 from .protocol import COUNTS_PER_REV, MODEL, decode_status, velocity_accel
 from .programs import ProgramStore
 from .runner import ProgramRunner
-from .schemas import (Assign, ContinuousShot, Jog, Move, Nudge, Program, Raw, RotatorSettings, Settings,
-                      SmsShot, Velocity)
-from .shots import plan_continuous, plan_sms, start_continuous, start_sms
+from .schemas import (Assign, ContinuousShot, Hold, Jog, Move, Nudge, Program, Raw, RotatorPlan, RotatorSettings,
+                      Settings, SmsShot, Velocity)
+from .shots import plan_continuous, plan_sms, start_continuous, start_rotator_test, start_sms
 from .simulator import SIM_STOPS
 
 router = APIRouter(prefix="/api")
@@ -27,7 +27,8 @@ motor = Motor(config.PORT, config.BAUD, config.ADDR, "Slider", sim_stops=SIM_STO
 settings = {"velocity": 5.0, "fast_velocity": 1000.0, "accel": 10.0,
             "left_limit": -100000, "right_limit": 100000, "soft_limits": True, "mm_per_rev": 0.0}
 rotator_motor = Motor(config.ROTATOR_PORT, config.ROTATOR_BAUD, config.ROTATOR_ADDR, "Rotator")
-rotator_settings = {"velocity": 5.0, "fast_velocity": 60.0, "accel": 10.0, "counts_per_rev": COUNTS_PER_REV}
+rotator_settings = {"velocity": 5.0, "fast_velocity": 60.0, "accel": 10.0, "counts_per_rev": COUNTS_PER_REV,
+                    "reverse": False}
 
 slider = Axis("slider", motor, settings)
 rotator = Axis("rotator", rotator_motor, rotator_settings)
@@ -153,6 +154,16 @@ def axis_routes(axis: Axis, settings_model) -> APIRouter:
         with runner.manual_control():
             m.send(f"MV {velocity_accel(v.rpm, v.accel)} G")
         return {"ok": True}
+
+    @r.post("/hold")
+    def hold(h: Hold):
+        """Drive on, holding where it is now (a plain G would head back to the old target), or off."""
+        with runner.manual_control():
+            if h.on:
+                m.send(f"MP {velocity_accel(s['velocity'], s['accel'])} P={m.report_int('RP')} G")
+            else:
+                m.send("OFF")
+        return {"on": h.on}
 
     @r.post("/zero")
     def zero():
@@ -411,6 +422,13 @@ def continuous_plan(shot: ContinuousShot):
 @router.post("/shots/continuous/start")
 def continuous_start(shot: ContinuousShot):
     start_continuous(runner, shot, red)
+    return runner.status()
+
+
+@router.post("/rotator/test")
+def rotator_test(plan: RotatorPlan):
+    """Turn through the passes as a shot would, without the slider or a camera."""
+    start_rotator_test(runner, plan)
     return runner.status()
 
 

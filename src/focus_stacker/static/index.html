@@ -163,11 +163,18 @@
           <div><label>Velocity (RPM)</label><input id="r_velocity" type="number" step="any"></div>
           <div><label>Fast velocity (RPM)</label><input id="r_fast_velocity" type="number" step="any"></div>
           <div><label>Acceleration (rev/s²)</label><input id="r_accel" type="number" step="any"></div>
+          <div><label>Gear ratio (motor turns per subject turn)</label><input id="r_gear" type="number" step="any" min="0.001"></div>
           <div><label>Counts per turn of the subject</label><input id="r_counts_per_rev" type="number" min="1"></div>
           <div style="align-self:end"><button id="r_applyBtn" style="width:100%">Apply</button></div>
         </div>
-        <p class="hint">The motor has 2000 counts per revolution. With gearing, counts per turn is 2000 × the
-          gear ratio (e.g. 2000 × 90 = 180000 for a 90:1 worm drive). No software limits: the rotator turns freely.</p>
+        <p class="hint">The motor has 2000 counts per revolution, so counts per turn is 2000 × the gear ratio
+          (e.g. 90 for a 90:1 worm drive = 180000). Change either one. No software limits: the rotator turns freely.</p>
+        <div class="row" style="margin-top:6px">
+          <label class="inline" title="Swap clockwise and counter-clockwise everywhere: the buttons, the angle and Shot Setup">
+            <input type="checkbox" id="r_reverse"> Reverse direction</label>
+          <label class="inline" style="margin-left:14px" title="Off: the drive is off, so the subject can be turned by hand. Zero it once lined up.">
+            <input type="checkbox" id="r_hold" checked> Hold position</label>
+        </div>
 
         <div class="posbox">
           <div><label>Angle</label><div class="readout" id="r_deg">—</div></div>
@@ -192,8 +199,25 @@
           <label class="inline"><input type="checkbox" id="r_stopRelease" checked> Stop on release</label>
           <label class="inline" style="margin-left:14px"><input type="checkbox" id="r_fastJog"> Fast jog</label>
         </div>
-        <p class="hint">↻ and "clockwise" mean increasing counts. If that turns the subject counter-clockwise, pick
-          counter-clockwise in Shot Setup to turn it clockwise.</p>
+        <p class="hint">If ↻ turns the subject counter-clockwise, tick <b>Reverse direction</b>. Shot Setup's
+          directions follow it.</p>
+
+        <fieldset style="margin-top:16px"><legend>Test</legend>
+          <div class="row">
+            <button id="r_turnFwd">↻ Turn 360°</button><button id="r_turnBack">↺ Turn 360°</button>
+            <span class="hint">Put a mark on the subject. After a full turn it should line up again; if it
+              doesn't, fix the gear ratio.</span>
+          </div>
+          <div class="grid" style="margin-top:12px">
+            <div><label>Passes around 360°</label><input id="r_tdiv" type="number" min="2" step="1" value="8"></div>
+            <div><label>Pause at each pass (s)</label><input id="r_tsettle" type="number" min="0" step="any" value="1"></div>
+            <div><label>Direction</label><select id="r_tdir"><option value="1">clockwise</option><option value="-1">counter-clockwise</option></select></div>
+            <div style="align-self:end"><button id="r_testBtn" class="primary" style="width:100%">Test passes</button></div>
+          </div>
+          <p class="hint" style="margin-bottom:0">Turns through the passes the way a shot does, at the Velocity and
+            Acceleration above, pausing at each, then on round to where it started. The slider doesn't move and no
+            photos are taken. ■ stops it.</p>
+        </fieldset>
       </div>
     </div>
 
@@ -408,6 +432,10 @@ function fillSettings(axis, s) {
   const a = AXES[axis];
   a.settings = s;
   a.keys.forEach(k => { const el = $(a.idp + k); if (document.activeElement !== el) el.value = s[k]; });
+  if (axis === "rotator") {
+    $("r_reverse").checked = s.reverse;
+    if (document.activeElement !== $("r_gear")) $("r_gear").value = +(s.counts_per_rev / COUNTS_PER_REV).toPrecision(8);
+  }
   if (axis === "slider") {
     $("softLimits").checked = s.soft_limits;
     $("sL").textContent = s.left_limit; $("sR").textContent = s.right_limit;
@@ -421,7 +449,7 @@ function fillSettings(axis, s) {
 }
 
 function readSettings(axis) {
-  const a = AXES[axis], s = axis === "slider" ? {soft_limits: $("softLimits").checked} : {};
+  const a = AXES[axis], s = axis === "slider" ? {soft_limits: $("softLimits").checked} : {reverse: $("r_reverse").checked};
   a.keys.forEach(k => s[k] = Number($(a.idp + k).value));
   return s;
 }
@@ -433,6 +461,10 @@ async function saveSettings(axis) {
 
 $("applyBtn").onclick = () => saveSettings("slider");
 $("r_applyBtn").onclick = () => saveSettings("rotator");
+$("r_reverse").onchange = () => saveSettings("rotator");
+$("r_gear").oninput = () => { $("r_counts_per_rev").value = Math.round(Number($("r_gear").value) * COUNTS_PER_REV); };
+$("r_counts_per_rev").addEventListener("input", () => {
+  $("r_gear").value = +(Number($("r_counts_per_rev").value) / COUNTS_PER_REV).toPrecision(8); });
 $("softLimits").onchange = () => saveSettings("slider");
 
 // Status
@@ -447,9 +479,12 @@ function flagsHtml(x) {
   return Object.entries(x.flags).map(([n, on]) => `<div class="${on ? "set" : ""}"><i></i>${n}</div>`).join("");
 }
 
-function degrees(counts) {
+// With Reverse direction, clockwise on the page is decreasing counts
+const rdir = () => AXES.rotator.settings?.reverse ? -1 : 1;
+
+function degrees(counts) {  // the angle shown for a position
   const cpr = AXES.rotator.settings?.counts_per_rev || COUNTS_PER_REV;
-  return counts / cpr * 360;
+  return rdir() * counts / cpr * 360;
 }
 
 async function poll() {
@@ -485,6 +520,7 @@ async function poll() {
       $("r_deg").title = `${deg.toFixed(2)}° from zero`;
       $("r_pos").textContent = ro.position;
       $("r_sw").textContent = "(" + ro.status_word + ")"; $("r_flags").innerHTML = flagsHtml(ro);
+      $("r_hold").checked = !ro.flags["Motor (Drive) Off"];
     } else if (!ro.connected) {
       $("r_deg").textContent = $("r_pos").textContent = "—"; $("r_sw").textContent = "";
       $("r_flags").innerHTML = '<span class="hint">Not connected</span>';
@@ -534,7 +570,8 @@ $("findBtn").onclick = () => startMotion("find-limits", {}, "slider");
 // Rotator manual control
 function rotTo(deg) {
   const cpr = Number($("r_counts_per_rev").value) || COUNTS_PER_REV;
-  return startMotion("rotator/move", {position: Math.round(deg / 360 * cpr)}, "rotator");
+  const sign = $("r_reverse").checked ? -1 : 1;
+  return startMotion("rotator/move", {position: Math.round(sign * deg / 360 * cpr)}, "rotator");
 }
 $("r_goBtn").onclick = () => rotTo(Number($("r_dest").value));
 $("r_dest").onkeydown = e => { if (e.key === "Enter") $("r_goBtn").click(); };
@@ -545,13 +582,29 @@ function rotStep(sign) {
 }
 $("r_stepFwd").onclick = () => rotStep(1);
 $("r_stepBack").onclick = () => rotStep(-1);
+function rotTurn(sign) {  // a full turn from where it is, in the counts per turn being set up
+  const p = AXES.rotator.position;
+  if (p == null) { $("err").textContent = "Connect the rotator first"; return; }
+  const cpr = Number($("r_counts_per_rev").value) || COUNTS_PER_REV;
+  return startMotion("rotator/move", {position: p + sign * rdirForm() * cpr}, "rotator");
+}
+const rdirForm = () => $("r_reverse").checked ? -1 : 1;  // before Apply, follow the box
+$("r_turnFwd").onclick = () => rotTurn(1);
+$("r_turnBack").onclick = () => rotTurn(-1);
+$("r_hold").onchange = () => api("rotator/hold", {on: $("r_hold").checked}).catch(() => {
+  $("r_hold").checked = !$("r_hold").checked; });
+$("r_testBtn").onclick = () => startMotion("rotator/test", {
+  divisions: Math.round(Number($("r_tdiv").value)), direction: Number($("r_tdir").value) * rdirForm(),
+  velocity: Number($("r_velocity").value), accel: Number($("r_accel").value),
+  settle_s: Number($("r_tsettle").value), finish_revolution: true}, "rotator");
 
 // Hold-to-jog (works with mouse and touch)
 document.querySelectorAll(".jog").forEach(b => {
   const axis = b.dataset.axis, p = AXES[axis].idp;
   b.onpointerdown = e => {
     b.setPointerCapture(e.pointerId);
-    startMotion(AXES[axis].path + "jog", {direction: Number(b.dataset.dir), fast: $(p + "fastJog").checked}, axis);
+    const dir = Number(b.dataset.dir) * (axis === "rotator" ? rdirForm() : 1);
+    startMotion(AXES[axis].path + "jog", {direction: dir, fast: $(p + "fastJog").checked}, axis);
   };
   const release = () => { if ($(p + "stopRelease").checked) stopMotion("stop"); };
   b.onpointerup = release; b.onpointercancel = release;
@@ -619,7 +672,7 @@ $("detectClose").onclick = () => $("detectPanel").classList.remove("show");
 // Background job
 const MOTION_BTNS = ".jog, #goBtn, #toLeft, #toRight, #toZero, #vGo, #sendBtn, #findBtn, #applyBtn, #r_applyBtn, " +
   "#r_goBtn, #r_stepFwd, #r_stepBack, #s_start_btn, #c_start_btn, #s_test, #c_rec, [data-act=zero], [data-act=clear], " +
-  "[data-reset], #detectBtn, #detectAgain, [data-nudge]";
+  "[data-reset], #detectBtn, #detectAgain, [data-nudge], #r_turnFwd, #r_turnBack, #r_testBtn, #r_hold";
 
 function duration(s) {
   s = Math.max(0, Math.round(s));
@@ -684,7 +737,7 @@ function rotatorFields(p) {
   return `<div class="grid">
     <div><label>Passes around 360°</label><input id="${p}div" type="number" min="1" step="1" value="24"></div>
     <div><label>= degrees per pass</label><input id="${p}deg" type="number" step="any" min="0.1" value="15"></div>
-    <div><label>Direction</label><select id="${p}dir"><option value="1">clockwise (+)</option><option value="-1">counter-clockwise (−)</option></select></div>
+    <div><label>Direction</label><select id="${p}dir"><option value="1">clockwise</option><option value="-1">counter-clockwise</option></select></div>
   </div>
   <div class="grid" style="margin-top:10px">
     <div><label>Speed (RPM)</label><input id="${p}rvel" type="number" step="any" value="5"></div>
@@ -706,7 +759,7 @@ for (const p of ["s_", "c_"]) {
 
 const num = id => $(id).valueAsNumber;
 function rotPlan(p) {
-  return {divisions: Math.round(num(p + "div")), direction: Number($(p + "dir").value), velocity: num(p + "rvel"),
+  return {divisions: Math.round(num(p + "div")), direction: Number($(p + "dir").value) * rdir(), velocity: num(p + "rvel"),
           accel: num(p + "racc"), settle_s: num(p + "rsettle"), finish_revolution: $(p + "finish").checked};
 }
 

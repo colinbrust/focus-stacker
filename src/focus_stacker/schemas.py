@@ -23,6 +23,11 @@ class RotatorSettings(BaseModel):
     fast_velocity: float
     accel: float
     counts_per_rev: int = Field(gt=0)  # encoder counts for one full turn of the subject
+    reverse: bool = False              # the page swaps clockwise and counter-clockwise
+
+
+class Hold(BaseModel):
+    on: bool  # True: the motor holds its position; False: drive off, turns freely by hand
 
 
 class Move(BaseModel):

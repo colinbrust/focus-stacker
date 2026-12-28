@@ -212,3 +212,35 @@ def test_fault_during_recording_stops_the_camera(client, rig):
     rig["slider"].fault = True
     wait_for(lambda: not routes.runner.running)
     assert routes.runner.state == "error" and not rig["red"].recording
+
+
+def test_rotator_test_turns_through_the_passes(client, rig):
+    rig["rotator"].pos = rig["rotator"].target = 100
+    r = client.post("/api/rotator/test", json=ROT | {"divisions": 4, "direction": -1})
+    assert r.status_code == 200, r.json()
+    s = finished()
+    assert s["done"] == 4 and "4 passes of 90°" in s["message"]
+    turns = [c for c in rig["rotator"].log if c.startswith("P=")]
+    assert turns == ["P=-650", "P=-1400", "P=-2150", "P=-2900"]  # 3000 counts per turn, from 100
+    assert not any(c.startswith("P=") for c in rig["slider"].log)
+
+
+def test_rotator_test_needs_two_passes(client, rig):
+    r = client.post("/api/rotator/test", json=ROT | {"divisions": 1})
+    assert r.status_code == 409 and "2 passes" in r.json()["detail"]
+
+
+def test_hold_off_and_on_without_moving(client, rig):
+    rot = rig["rotator"]
+    rot.pos, rot.target = 500, 900  # an old target it must not head back to
+    assert client.post("/api/rotator/hold", json={"on": False}).status_code == 200
+    assert rot.log[-1] == "OFF" and client.get("/api/status").json()["rotator"]["flags"]["Motor (Drive) Off"]
+    assert client.post("/api/rotator/hold", json={"on": True}).status_code == 200
+    assert "P=500" in rot.log and rot.target == 500 and rot.on
+
+
+def test_reverse_is_kept_in_settings(client, rig, monkeypatch):
+    monkeypatch.setitem(routes.rotator_settings, "reverse", False)
+    body = {"velocity": 5, "fast_velocity": 60, "accel": 10, "counts_per_rev": 180000, "reverse": True}
+    assert client.post("/api/rotator/settings", json=body).json()["reverse"] is True
+    assert client.get("/api/rotator/settings").json()["counts_per_rev"] == 180000

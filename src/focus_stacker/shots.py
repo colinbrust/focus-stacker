@@ -136,6 +136,28 @@ def start_continuous(runner: ProgramRunner, shot: ContinuousShot, red: RedRecord
                       estimate_s=plan["estimate_s"])
 
 
+def start_rotator_test(runner: ProgramRunner, r: RotatorPlan):
+    """The rotator's part of a shot on its own: each turn, then the settle time, with no slider moves
+    or photos. Checks the divisions and counts per turn."""
+    if r.divisions < 2:
+        raise ProgramRejectedError("Test passes needs at least 2 passes")
+    rot = _rotator_summary(r, runner.rotator.settings)
+    with runner.manual_control():
+        runner.launch("Rotator test", lambda c: _run_rotator_test(runner, r, c), [runner.rotator],
+                      total=r.divisions, unit="passes", estimate_s=r.divisions * rot["turn_s"])
+
+
+def _run_rotator_test(runner: ProgramRunner, r: RotatorPlan, cancelled: threading.Event) -> str:
+    targets = _rotator_plan(runner, r)
+    runner.done = 1  # the first pass is where it starts
+    for k in range(1, r.divisions):
+        _turn(runner, r, targets[k], f"pass {k + 1}/{r.divisions}", cancelled, first=k == 1)
+        runner.done = k + 1
+    if targets[-1] != targets[-2]:
+        _turn(runner, r, targets[-1], "finishing the revolution", cancelled)
+    return f"Turned through {r.divisions} passes of {360 / r.divisions:g}°"
+
+
 def _plan(fn, shot, runner: ProgramRunner) -> dict:
     try:
         return fn(shot, runner.slider.settings, runner.rotator.settings)
