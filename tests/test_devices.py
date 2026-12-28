@@ -11,8 +11,11 @@ from focus_stacker.simulator import SimMotor
 
 
 class BusMotor(SimMotor):
-    def __init__(self):
+    """Like a SmartMotor on RS-232: a reset (Z) clears its address, SADDR sets it."""
+
+    def __init__(self, addr=1):
         super().__init__()
+        self.addr = addr
         self.log = []
         self.faulted = False
 
@@ -23,11 +26,15 @@ class BusMotor(SimMotor):
             return
         if c == "Z":
             self.faulted = False
+            self.addr = 0
+        if c.startswith("SADDR"):
+            self.addr = int(c[5:])
         super()._execute(c)
 
 
 class FakeBus:
-    """An RS-232 port with motors at some addresses: the address byte picks who listens."""
+    """An RS-232 port. An address byte picks which motors listen: their own address, or 0 for all.
+    A motor without an address (0) only obeys commands sent to all."""
 
     def __init__(self, motors: dict[int, BusMotor]):
         self.motors, self.current, self.buf = motors, None, b""
@@ -35,11 +42,13 @@ class FakeBus:
     def write(self, data: bytes):
         while data and data[0] >= 128:
             self.current, data = data[0] - 128, data[1:]
-        m = self.motors.get(self.current)
-        if m and data:
-            m.write(data)
-            self.buf += m.buf
-            m.buf = b""
+        if not data or self.current is None:
+            return
+        for m in set(self.motors.values()):
+            if self.current == 0 or (m.addr == self.current and m.addr != 0) or getattr(m, "any_address", False):
+                m.write(data)
+                self.buf += m.buf
+                m.buf = b""
 
     def read(self, n=1):
         time.sleep(0.005)
@@ -115,6 +124,7 @@ def test_single_motor_becomes_the_slider(client, rig):
 
 
 def test_daisy_chain_addresses(client, rig):
+    rig.rot.addr = 2
     rig.buses["/dev/ttyUSB0"].motors[2] = rig.buses["/dev/ttyUSB1"].motors.pop(1)
     rig.ports.pop()
     found = client.post("/api/detect", json={}).json()["motors"]
@@ -122,11 +132,46 @@ def test_daisy_chain_addresses(client, rig):
 
 
 def test_motor_without_address_listed_once(client, rig):
-    m = rig.buses["/dev/ttyUSB0"].motors[1]
-    rig.buses["/dev/ttyUSB0"].motors.update({a: m for a in (2, 3, 4)})
+    rig.slide.any_address = True  # obeys every address byte
     rig.ports.pop()
     found = client.post("/api/detect", json={}).json()["motors"]
     assert len(found) == 1 and found[0]["any_address"]
+
+
+def test_reset_gives_the_address_back(client, rig):
+    """A reset clears the motor's address; alone on its adapter, it gets it back."""
+    client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
+    client.post("/api/connect", json={})
+    rig.slide.pos = rig.slide.target = 777
+    r = client.post("/api/reset", json={})
+    assert r.status_code == 200 and r.json()["position"] == 777, r.json()
+    assert rig.slide.addr == 1 and "SADDR1" in rig.slide.log
+    assert client.post("/api/move", json={"position": 800}).status_code == 200 and "P=800" in rig.slide.log
+
+
+def test_connect_gives_a_lone_motor_its_address(client, rig):
+    rig.slide.addr = 0  # power-cycled: no address
+    client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
+    assert client.post("/api/connect", json={}).status_code == 200
+    assert rig.slide.addr == 1
+
+
+def test_detect_gives_a_lone_motor_its_address(client, rig):
+    rig.slide.addr = rig.rot.addr = 0
+    found = client.post("/api/detect", json={}).json()["motors"]
+    assert [(m["device"], m["address"], m.get("readdressed")) for m in found] == [
+        ("/dev/ttyUSB0", 1, True), ("/dev/ttyUSB1", 1, True)]
+
+
+def test_no_address_given_on_a_shared_port(client, rig):
+    """On a daisy chain a global SADDR would reach every motor, so it isn't sent."""
+    rig.rot.addr = 2
+    rig.buses["/dev/ttyUSB0"].motors[2] = rig.rot
+    rig.slide.addr = 0
+    client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
+    r = client.post("/api/connect", json={})
+    assert r.status_code == 502 and "no answer from address 1" in r.json()["detail"]
+    assert not any(c.startswith("SADDR") for c in rig.slide.log + rig.rot.log)
 
 
 def test_one_motor_cannot_be_both(client, rig):

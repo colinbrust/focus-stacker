@@ -35,7 +35,11 @@ Once a motor is assigned, `SM_PORT` / `SM_ROTATOR_PORT` are ignored for it.
 
 After a fault (red light), **Reset Motor** in the sidebar resets that motor as if it had been
 switched off and on (`Z`). The light goes back to green, the motor doesn't move, and the app
-restores the position numbering, so the limits still apply. A real power cycle restarts the
+restores the position numbering, so the limits still apply. A reset (or power cycle) also
+clears the motor's address, so it no longer answers at address 1. If it is the only motor on its
+USB adapter, the app gives it its address back by itself (`SADDR`, sent to all motors on that
+adapter) after a reset, on Connect and in Detect. On a daisy chain it can't, because that would
+give every motor on the chain the same address. Set the addresses with SmartMotor Playground then. A real power cycle restarts the
 numbering at 0 wherever the motor is, so run Find Limits again after one. A reset also puts the
 motor's own settings back to their power-on values. **Clear Flags** (`ZS`) doesn't clear a
 position-error fault, and a plain `G` does but pushes again toward the old target.

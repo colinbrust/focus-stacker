@@ -173,8 +173,14 @@ def axis_routes(axis: Axis, settings_model) -> APIRouter:
                     m.report_int("RP")
                     break
                 except BadReplyError:
+                    # The reset clears the motor's address; give it back once it is up again
+                    if m.recover_address():
+                        break
                     if time.monotonic() > deadline:
-                        raise BadReplyError(f"{axis.label} did not answer after the reset. Power-cycle it.")
+                        raise BadReplyError(
+                            f"{axis.label} did not answer after the reset. If other motors share its "
+                            "adapter (a daisy chain), the reset cleared its address and the app can't "
+                            "give it back: power-cycle it and set the addresses with SmartMotor Playground.")
                     time.sleep(0.2)
             if before is not None:
                 m.send(f"O={before}")  # the reset starts counting from 0; keep the old numbering

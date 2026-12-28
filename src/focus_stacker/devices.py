@@ -50,14 +50,24 @@ def probe(device: str, baud: int) -> list[dict]:
     for addr in DETECT_ADDRESSES:
         m = Motor(device, baud, addr, f"{device} address {addr}")
         try:
-            m.connect()
+            m.connect(recover=False)
             found.append({"address": addr, "firmware": m.send("RSP", reply=True), "position": m.report_int("RP")})
         except (BadReplyError, SerialException, OSError):
             pass
         finally:
             m.disconnect()
-    if len(found) == len(DETECT_ADDRESSES):  # a motor without an address answers to every one
+    if len(found) == len(DETECT_ADDRESSES):  # a motor that answers to every address
         found = [found[0] | {"any_address": True}]
+    if not found:  # a motor without an address (after a reset or power cycle) answers none of them
+        m = Motor(device, baud, DETECT_ADDRESSES[0], f"{device} address {DETECT_ADDRESSES[0]}")
+        try:
+            m.connect()  # gives it the address if it is alone on the port
+            found.append({"address": m.addr, "firmware": m.send("RSP", reply=True),
+                          "position": m.report_int("RP"), "readdressed": True})
+        except (BadReplyError, SerialException, OSError):
+            pass
+        finally:
+            m.disconnect()
     return found
 
 

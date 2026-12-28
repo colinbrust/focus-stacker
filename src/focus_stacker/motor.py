@@ -15,6 +15,9 @@ class BadReplyError(Exception):
     """The motor's reply could not be parsed."""
 
 
+GLOBAL = 0                    # address byte 128 + 0 reaches every motor on the port
+PROBE_ADDRESSES = range(1, 5)  # addresses checked before giving a motor its address back
+
 _ports: dict[str, list] = {}   # port -> [Serial, lock, number of motors using it]
 _ports_lock = threading.Lock()
 
@@ -34,7 +37,9 @@ class Motor:
     def connected(self) -> bool:
         return self.ser is not None
 
-    def connect(self):
+    def connect(self, recover: bool = True):
+        """Open the port and check the motor answers. With recover, a motor that lost its
+        address (a reset or power cycle clears it) is given it again if it is alone on the port."""
         if self.ser:
             return
         if self.port == "sim":
@@ -51,7 +56,11 @@ class Motor:
             with self.lock:
                 # Address the motor; Class 4 stays addressed until another address byte
                 self.ser.write(bytes([128 + self.addr]))
-            self.report_int("RP")
+            try:
+                self.report_int("RP")
+            except BadReplyError:
+                if not (recover and self.port != "sim" and self.recover_address()):
+                    raise
         except BadReplyError:
             self.disconnect()
             raise BadReplyError(f"{self.name}: no answer from address {self.addr} on {self.port}")
@@ -76,14 +85,37 @@ class Motor:
             else:
                 ser.close()
 
-    def send(self, cmds: str, reply: bool = False, until=None) -> str:
+    def recover_address(self) -> bool:
+        """Give this motor its address again if it has none and is alone on the port.
+
+        A SmartMotor without an address ignores commands for address 1 and only obeys ones sent to
+        every motor. That is only safe to use when no other motor shares the port, so first check
+        that nothing answers at the other usual addresses.
+        """
+        for a in PROBE_ADDRESSES:
+            if a != self.addr and self._answers(a):
+                return False  # another motor on this port: a daisy chain, leave it alone
+        if not self._answers(GLOBAL):
+            return False
+        self.send(f"SADDR{self.addr}", addr=GLOBAL)
+        time.sleep(0.05)
+        return self._answers(self.addr)
+
+    def _answers(self, addr: int) -> bool:
+        try:
+            return _last_int(self.send("RP", reply=True, until=lambda t: _last_int(t) is not None,
+                                       addr=addr)) is not None
+        except NotConnectedError:
+            return False
+
+    def send(self, cmds: str, reply: bool = False, until=None, addr: int | None = None) -> str:
         """Send commands. With reply, read until the motor goes quiet, or until(text) is true."""
         ser = self.ser
         if not ser:
             raise NotConnectedError(f"{self.name} is not connected")
         with self.lock:
             ser.reset_input_buffer()
-            ser.write(bytes([128 + self.addr]) + (cmds.strip() + "\r").encode("ascii"))
+            ser.write(bytes([128 + (self.addr if addr is None else addr)]) + (cmds.strip() + "\r").encode("ascii"))
             if not reply:
                 return ""
             out, end = b"", time.time() + 0.4
