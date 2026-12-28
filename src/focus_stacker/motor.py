@@ -4,6 +4,7 @@ On an RS-232 chain the Pi talks to the first motor, each motor passes what it re
 next (once it has ECHO), and the last one talks back to the Pi. A motor has no address and no ECHO
 after a power-up or reset (Z), so until the chain is set up again the Pi hears nothing at all.
 """
+import logging
 import threading
 import time
 
@@ -19,6 +20,9 @@ class NotConnectedError(Exception):
 class BadReplyError(Exception):
     """The motor's reply could not be parsed."""
 
+
+log = logging.getLogger("focus_stacker.motor")
+QUIET = {"RP", "RW", "RSP"}   # reports, sent many times a second: not logged
 
 GLOBAL = 0                    # address byte 128 + 0 reaches every motor on the port
 PROBE_ADDRESSES = range(1, 5)  # addresses checked before giving a motor its address back
@@ -152,6 +156,8 @@ class Motor:
         ser = self.ser
         if not ser:
             raise NotConnectedError(f"{self.name} is not connected")
+        if cmds.strip() not in QUIET:
+            log.info("%s @%s: %s", self.name, self.addr if addr is None else addr, cmds.strip())
         with self.lock:
             ser.reset_input_buffer()
             ser.write(bytes([128 + (self.addr if addr is None else addr)]) + (cmds.strip() + "\r").encode("ascii"))

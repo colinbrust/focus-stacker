@@ -57,6 +57,36 @@ class GpioLine:
         self._dev.close()
 
 
+class GpioInput:
+    """A GPIO input, pulled toward its inactive level so an unplugged wire reads inactive."""
+
+    def __init__(self, name: str, gpio: int, active_high: bool):
+        from gpiozero import DigitalInputDevice  # only on the Pi
+
+        self.name, self.gpio = name, gpio
+        self._dev = DigitalInputDevice(gpio, pull_up=not active_high)
+
+    @property
+    def is_active(self) -> bool:
+        return bool(self._dev.is_active)
+
+    def close(self):
+        self._dev.close()
+
+
+class DummyInput:
+    def __init__(self, name: str, gpio: int):
+        self.name, self.gpio = name, gpio
+        self.is_active = False
+
+    def close(self):
+        pass
+
+
+class RedTriggerError(Exception):
+    """The RED's record indicator didn't confirm a start or stop."""
+
+
 def line(name: str, gpio: int, active_high: bool):
     return GpioLine(name, gpio, active_high) if config.HARDWARE == "gpio" else DummyLine(name, gpio)
 
@@ -92,18 +122,28 @@ class RedRecorder:
 
     toggle: each pulse starts or stops recording (the camera's GPI set to record toggle).
     hold: the line is on for as long as the camera should record.
-    In toggle mode this can only remember what it asked for, not see what the camera did.
+    Without a tally this can only remember what it asked for, not see what the camera did. With
+    one (an input reading the camera's Recording Indicator Out), each start and stop is checked,
+    and a start is refused if the camera is already recording (in toggle mode, a pulse would stop it).
     """
 
-    def __init__(self, trigger, mode: str = "toggle", pulse_s: float = 0.2):
+    def __init__(self, trigger, mode: str = "toggle", pulse_s: float = 0.2, tally=None, wait_s: float = 1.5):
         self.trigger, self.mode, self.pulse_s = trigger, mode, pulse_s
+        self.tally, self.wait_s = tally, wait_s
         self.lock = threading.Lock()
         self.recording = False
         self.started_at: float | None = None
 
+    @property
+    def camera_recording(self) -> bool | None:
+        """What the camera's record indicator says, or None without a tally."""
+        return None if self.tally is None else self.tally.is_active
+
     def start(self):
         with self.lock:
             if not self.recording:
+                if self.mode == "toggle" and self.camera_recording:
+                    raise RedTriggerError("The RED is already recording. Stop it on the camera first.")
                 self._switch(True)
                 self.started_at = time.monotonic()
 
@@ -122,7 +162,17 @@ class RedRecorder:
                 time.sleep(self.pulse_s)
             finally:
                 self.trigger.off()
-        self.recording = record
+        if self.tally is None:
+            self.recording = record
+            return
+        end = time.monotonic() + self.wait_s
+        while self.tally.is_active != record and time.monotonic() < end:
+            time.sleep(0.01)
+        self.recording = self.tally.is_active
+        if self.recording != record:
+            raise RedTriggerError(f"The RED didn't {'start' if record else 'stop'} recording: its record "
+                                  f"indicator didn't change within {self.wait_s:g} s. Check the trigger "
+                                  "wiring and that the camera's GPI is set to record start/stop.")
 
     def close(self):
         try:
@@ -135,6 +185,10 @@ class RedRecorder:
 def build():
     sony = SonyCamera(line("Sony focus", config.SONY_FOCUS_GPIO, config.SONY_FOCUS_ACTIVE_HIGH),
                       line("Sony shutter", config.SONY_SHUTTER_GPIO, config.SONY_SHUTTER_ACTIVE_HIGH))
+    tally = None
+    if config.RED_TALLY_GPIO is not None:
+        tally = (GpioInput("RED tally", config.RED_TALLY_GPIO, config.RED_TALLY_ACTIVE_HIGH)
+                 if config.HARDWARE == "gpio" else DummyInput("RED tally", config.RED_TALLY_GPIO))
     red = RedRecorder(line("RED record", config.RED_GPIO, config.RED_ACTIVE_HIGH),
-                      config.RED_TRIGGER, config.RED_PULSE_S)
+                      config.RED_TRIGGER, config.RED_PULSE_S, tally, config.RED_TALLY_WAIT_S)
     return sony, red

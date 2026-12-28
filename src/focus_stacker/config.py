@@ -40,3 +40,8 @@ RED_TRIGGER = os.environ.get("FS_RED_TRIGGER", "toggle")  # toggle: a pulse star
 if RED_TRIGGER not in ("toggle", "hold"):
     raise ValueError(f"FS_RED_TRIGGER must be toggle or hold, not {RED_TRIGGER!r}")
 RED_PULSE_S = float(os.environ.get("FS_RED_PULSE_S", "0.2"))
+# Optional: the camera's GPO set to Recording Indicator, read back on this pin to check each start and stop
+_tally = os.environ.get("FS_RED_TALLY_GPIO", "").strip()
+RED_TALLY_GPIO = int(_tally) if _tally else None
+RED_TALLY_ACTIVE_HIGH = _flag("FS_RED_TALLY_ACTIVE_HIGH", True)
+RED_TALLY_WAIT_S = float(os.environ.get("FS_RED_TALLY_WAIT_S", "1.5"))  # how long the camera gets to respond

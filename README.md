@@ -44,6 +44,8 @@ it crashes. Then open `http://<pi-hostname>.local:8000`. Run the script again af
 - Other settings go in `focus-stacker.env` in the project folder, one `NAME=value` per line
   (see Configuration). It isn't in git. Restart the service after editing it.
 - Stopping the service ends any running job, stops the motors and stops a RED recording.
+- The log (`journalctl -u focus-stacker`) lists every command sent to the motors and every fault
+  with the position it happened at, for working out what led up to a trip.
 - The service doesn't connect to the motors at boot. Open the page and click **Connect**.
 
 ### Finding the motors
@@ -220,11 +222,11 @@ should take. If the job ends for any reason (Stop, a fault, an error), recording
 - **Sony**: the relay pins are photo-synthesizer's camera_1 (focus GPIO 14, active low; shutter GPIO 15,
   active high). GPIO 14 and 15 are also the Pi's UART pins, which is fine while the motors use a USB
   serial adapter. photo-synthesizer and this app can't both drive the same pins on one Pi.
-- **RED**: started and stopped by one GPIO line (GPIO 23) into the camera's GPI, through a suitable
-  interface (opto-isolator or relay; check the camera's input voltage). With `FS_RED_TRIGGER=toggle`
-  (the default), each 0.2 s pulse starts or stops recording, so set the camera's GPI to record toggle.
-  In toggle mode the app can't see whether the camera actually started, so a missed pulse leaves it
-  inverted. Check the camera's tally on the first passes. `hold` keeps the line on while recording.
+- **RED**: started and stopped by one GPIO line (GPIO 23) through an optocoupler into the camera's
+  GPI. Each 0.2 s closure starts or stops recording. See [docs/red-trigger.md](docs/red-trigger.md)
+  for the wiring and camera settings. Optionally, the camera's record indicator (GPO) can be read
+  back on another pin (`FS_RED_TALLY_GPIO`), so each start and stop is checked. Without it, a
+  missed closure leaves the camera out of step: check the camera's tally on the first passes.
   Use **Test record start/stop** first. Network control (RED's RCP2) isn't built.
 - Pins are simulated (only logged) unless `FS_HARDWARE=gpio`.
 
@@ -249,6 +251,9 @@ should take. If the job ends for any reason (Stop, a fault, an error), recording
 | `FS_RED_ACTIVE_HIGH` | `1` |                                        |
 | `FS_RED_TRIGGER` | `toggle` | `toggle` (pulse starts/stops) or `hold` (on while recording) |
 | `FS_RED_PULSE_S` | `0.2`   | Pulse length in toggle mode            |
+| `FS_RED_TALLY_GPIO` | none   | Pin reading the camera's Recording Indicator (GPO); unset = not checked |
+| `FS_RED_TALLY_ACTIVE_HIGH` | `1` | `0` when read through an optocoupler |
+| `FS_RED_TALLY_WAIT_S` | `1.5` | How long the camera gets to start or stop |
 
 With `SM_PORT=sim` both motors are simulated: the slider has hard stops at −4000 and 6000, and the
 rotator turns freely.

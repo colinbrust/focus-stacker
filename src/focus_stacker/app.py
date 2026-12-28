@@ -1,4 +1,5 @@
 """FastAPI application: serves the frontend and the /api routes."""
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -6,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from serial import SerialException
 
+from .camera import RedTriggerError
 from .motor import BadReplyError, NotConnectedError
 from .programs import ProgramFileError, ProgramNotFoundError
 from .routes import AXES, red, router, runner, sony
@@ -13,6 +15,9 @@ from .runner import ProgramRejectedError, ProgramRunningError
 from .shots import PlanError
 
 INDEX = Path(__file__).parent / "static" / "index.html"
+
+# Motor commands, faults and camera triggers go to the service log (journalctl -u focus-stacker)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
 
 @asynccontextmanager
@@ -25,7 +30,10 @@ async def lifespan(app: FastAPI):
                     axis.motor.send("X")
                 except Exception:
                     pass
-    red.close()  # stops recording if it was
+    try:
+        red.close()  # stops recording if it was
+    except RedTriggerError as e:
+        logging.getLogger("focus_stacker").error("%s", e)
     sony.close()
 
 
@@ -53,6 +61,11 @@ def serial_error(request: Request, exc: SerialException):
 @app.exception_handler(ProgramRejectedError)
 def program_conflict(request: Request, exc: Exception):
     return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.exception_handler(RedTriggerError)
+def red_trigger_error(request: Request, exc: RedTriggerError):
+    return JSONResponse({"detail": str(exc)}, status_code=502)
 
 
 @app.exception_handler(PlanError)

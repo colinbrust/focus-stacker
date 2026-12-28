@@ -3,6 +3,7 @@
 Slider commands are at /api/..., rotator commands at /api/rotator/.... Stop, S and OFF go
 to every connected motor.
 """
+import logging
 import time
 
 from fastapi import APIRouter, HTTPException
@@ -22,6 +23,7 @@ from .shots import plan_continuous, plan_sms, start_continuous, start_rotator_te
 from .simulator import SIM_STOPS
 
 router = APIRouter(prefix="/api")
+log = logging.getLogger("focus_stacker.routes")
 
 motor = Motor(config.PORT, config.BAUD, config.ADDR, "Slider", sim_stops=SIM_STOPS)
 settings = {"velocity": 5.0, "fast_velocity": 1000.0, "accel": 10.0,
@@ -91,6 +93,10 @@ def stop_all(cmd: str):
         raise errors[0]
 
 
+FAULT_FLAGS = ("Excessive Position Error", "Excessive Temperature", "Peak Over Current")
+_last_faults: dict[str, tuple] = {}
+
+
 def axis_status(axis: Axis) -> dict:
     m = axis.motor
     out = {"connected": m.connected, "port": m.port, "address": m.addr, "settings": axis.settings}
@@ -98,6 +104,11 @@ def axis_status(axis: Axis) -> dict:
         try:
             word = m.report_int("RW")
             out.update(position=m.report_int("RP"), status_word=word, flags=decode_status(word))
+            faults = tuple(f for f in FAULT_FLAGS if out["flags"][f])
+            if faults and faults != _last_faults.get(axis.key):  # in the service log, for finding out why later
+                log.warning("%s fault at position %s: %s (status word %s)", axis.label, out["position"],
+                            ", ".join(faults), word)
+            _last_faults[axis.key] = faults
         except Exception as e:
             out["error"] = str(e)
     return out
@@ -251,7 +262,8 @@ def status():
     return {"slider": axis_status(slider), "rotator": axis_status(rotator), "job": runner.status(),
             "simulated": config.SIMULATED, "assignments": _assignments(),
             "camera": {"hardware": config.HARDWARE, "red_trigger": config.RED_TRIGGER,
-                       "recording": red.recording, "photos": sony.photos}}
+                       "recording": red.recording, "camera_recording": red.camera_recording,
+                       "photos": sony.photos}}
 
 
 @router.post("/stop")

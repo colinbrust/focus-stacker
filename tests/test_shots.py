@@ -244,3 +244,55 @@ def test_reverse_is_kept_in_settings(client, rig, monkeypatch):
     body = {"velocity": 5, "fast_velocity": 60, "accel": 10, "counts_per_rev": 180000, "reverse": True}
     assert client.post("/api/rotator/settings", json=body).json()["reverse"] is True
     assert client.get("/api/rotator/settings").json()["counts_per_rev"] == 180000
+
+
+class FakeRed(DummyLine):
+    """The trigger line into a RED that toggles recording on each pulse, and its record indicator."""
+
+    def __init__(self, works=True):
+        super().__init__("red", 0)
+        self.works, self.is_active = works, False
+
+    def off(self):
+        if self.is_on and self.works:
+            self.is_active = not self.is_active  # the camera acts when the closure ends
+        super().off()
+
+
+def test_tally_confirms_start_and_stop():
+    cam = FakeRed()
+    red = RedRecorder(cam, "toggle", 0.01, tally=cam, wait_s=0.2)
+    red.start()
+    assert red.recording and red.camera_recording
+    red.stop()
+    assert not red.recording and not red.camera_recording
+
+
+def test_tally_reports_a_camera_that_did_not_start():
+    from focus_stacker.camera import RedTriggerError
+    cam = FakeRed(works=False)
+    red = RedRecorder(cam, "toggle", 0.01, tally=cam, wait_s=0.1)
+    with pytest.raises(RedTriggerError, match="didn't start"):
+        red.start()
+    assert not red.recording
+    red.stop()  # nothing to stop: no pulse
+    assert sum(1 for _, on in cam.history if on) == 1
+
+
+def test_already_recording_camera_is_not_toggled_off(client, rig, monkeypatch):
+    cam = FakeRed()
+    cam.is_active = True
+    monkeypatch.setattr(routes, "red", RedRecorder(cam, "toggle", 0.01, tally=cam, wait_s=0.1))
+    r = client.post("/api/shots/continuous/start", json=CONT)
+    assert r.status_code == 409 and "already recording" in r.json()["detail"]
+    assert client.post("/api/camera/red/start", json={}).status_code == 502
+    assert not any(on for _, on in cam.history)
+
+
+def test_continuous_job_stops_when_the_camera_does_not_record(client, rig, monkeypatch):
+    cam = FakeRed(works=False)
+    monkeypatch.setattr(routes, "red", RedRecorder(cam, "toggle", 0.01, tally=cam, wait_s=0.1))
+    assert client.post("/api/shots/continuous/start", json=CONT).status_code == 200
+    wait_for(lambda: not routes.runner.running)
+    s = routes.runner.status()
+    assert s["state"] == "error" and "didn't start recording" in s["message"], s

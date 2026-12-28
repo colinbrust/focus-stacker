@@ -130,6 +130,8 @@ def start_sms(runner: ProgramRunner, shot: SmsShot, sony: SonyCamera):
 
 def start_continuous(runner: ProgramRunner, shot: ContinuousShot, red: RedRecorder):
     with runner.manual_control():
+        if red.camera_recording:
+            raise ProgramRejectedError("The RED is already recording. Stop it on the camera first.")
         plan = _plan(plan_continuous, shot, runner)
         runner.launch("Continuous", lambda c: _run_continuous(runner, shot, plan, red, c),
                       _axes_for(runner, shot.rotator), total=shot.rotator.divisions, unit="passes",

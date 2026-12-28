@@ -529,6 +529,7 @@ async function poll() {
     showJob(s.job);
     const c = s.camera;
     $("camInfo").textContent = `${c.recording ? "● Recording" : "Not recording"} · trigger: ${c.red_trigger}` +
+      (c.camera_recording == null ? "" : ` · camera's record indicator: ${c.camera_recording ? "on" : "off"}`) +
       (c.hardware === "dummy" ? " · pins simulated (FS_HARDWARE=dummy)" : "");
   } catch (e) {}
   setTimeout(poll, any ? 250 : 1500);
