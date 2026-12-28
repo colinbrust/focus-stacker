@@ -49,8 +49,10 @@ it crashes. Then open `http://<pi-hostname>.local:8000`. Run the script again af
 ### Finding the motors
 
 Click **Detect** in the header. It asks every USB serial adapter for motors at addresses 1 to 4
-and lists what answers. If there is only one motor, it becomes the slider. With two, pick which
-is which (**Nudge** turns a motor a little and back so you can tell), then **Connect** each one.
+and lists what answers, plus any adapter where nothing did. If there is only one motor, it becomes
+the slider. If the slider is already assigned and one more motor turns up, it becomes the rotator.
+Otherwise pick which is which (**Nudge** turns a motor a little and back so you can tell), then
+**Connect** each one. The rotator won't connect until it is assigned (or `SM_ROTATOR_PORT` is set).
 
 The choice is saved in `devices.json` with each adapter's USB serial number and the USB socket it
 is in, so it is found again after a reboot even if `/dev/ttyUSB0` and `/dev/ttyUSB1` swap. If two
@@ -195,10 +197,11 @@ should take. If the job ends for any reason (Stop, a fault, an error), recording
 
 ### Not tested on hardware yet
 
-- **Rotator**: everything. It's expected as a second SmartMotor at address 2 on the same RS-232 chain
-  as the slider (set `SM_ROTATOR_PORT` if it has its own adapter). Chained motors need their addresses
-  set (`SADDR`) and echo configured, as the Animatics manual describes. Set **Counts per turn** to
-  2000 × the gear ratio.
+- **Rotator**: everything. Give it its own USB serial adapter and assign it with Detect (with the
+  slider already assigned, Detect makes a new motor the rotator). For a daisy chain on the slider's
+  adapter instead, set `SM_ROTATOR_PORT` to the slider's port; chained motors need their addresses set
+  (`SADDR`) and echo configured, as the Animatics manual describes, and the app won't give them
+  addresses after a reset. Set **Counts per turn** to 2000 × the gear ratio.
 - **Sony**: the relay pins are photo-synthesizer's camera_1 (focus GPIO 14, active low; shutter GPIO 15,
   active high). GPIO 14 and 15 are also the Pi's UART pins, which is fine while the motors use a USB
   serial adapter. photo-synthesizer and this app can't both drive the same pins on one Pi.
@@ -217,7 +220,7 @@ should take. If the job ends for any reason (Stop, a fault, an error), recording
 | `SM_PORT` | `/dev/ttyUSB0` | Slider serial port if Detect hasn't assigned one, or `sim` for no hardware |
 | `SM_BAUD` | `9600`         | Baud rate                              |
 | `SM_ADDR` | `1`            | Slider motor address                   |
-| `SM_ROTATOR_PORT` | same as `SM_PORT` | Rotator serial port, or `sim` |
+| `SM_ROTATOR_PORT` | none (use Detect) | Rotator serial port, to skip Detect; `SM_PORT`'s value for a daisy chain |
 | `SM_ROTATOR_BAUD` | same as `SM_BAUD` | |
 | `SM_ROTATOR_ADDR` | `2`     | Rotator motor address                  |
 | `SM_PROGRAMS` | `programs.json` | Where programs are saved          |

@@ -12,8 +12,9 @@ PORT = os.environ.get("SM_PORT", "/dev/ttyUSB0")
 BAUD = int(os.environ.get("SM_BAUD", "9600"))
 ADDR = int(os.environ.get("SM_ADDR", "1"))
 
-# Rotator motor: by default a second motor on the same RS-232 chain, at address 2
-ROTATOR_PORT = os.environ.get("SM_ROTATOR_PORT", PORT)
+# Rotator motor: normally assigned to its adapter by Detect. Set SM_ROTATOR_PORT only to skip Detect
+# (the same port as SM_PORT for a daisy chain). Unset, the rotator won't connect until it is assigned.
+ROTATOR_PORT = os.environ.get("SM_ROTATOR_PORT", "sim" if PORT == "sim" else "")
 ROTATOR_BAUD = int(os.environ.get("SM_ROTATOR_BAUD", str(BAUD)))
 ROTATOR_ADDR = int(os.environ.get("SM_ROTATOR_ADDR", "2"))
 

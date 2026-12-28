@@ -580,11 +580,11 @@ async function detect() {
     const r = await api("detect", {});
     $("detectMsg").textContent = " " + (r.message || (r.motors.length ? `${r.motors.length} found.` :
       r.ports.length ? `No motor answered on ${r.ports.map(p => p.device).join(", ")}.` : "No USB serial adapters found."));
-    renderDetect(r.motors);
+    renderDetect(r.motors, r.silent || []);
   } catch (e) { $("detectMsg").textContent = ""; }
 }
 
-function renderDetect(motors) {
+function renderDetect(motors, silent = []) {
   $("detectTbl").innerHTML = motors.map((m, i) => `<tr>
     <td>${m.description || "USB serial"}<br><span class="hint">${m.device}${m.serial_number ? " · serial " + m.serial_number : ""}</span></td>
     <td>address ${m.address}${m.any_address ? " (answers any)" : ""}<br><span class="hint">at ${m.position} counts</span></td>
@@ -592,7 +592,9 @@ function renderDetect(motors) {
     <td><select data-motor="${i}"><option value="">not used</option>
       <option value="slider" ${m.assigned === "slider" ? "selected" : ""}>Slider</option>
       <option value="rotator" ${m.assigned === "rotator" ? "selected" : ""}>Rotator</option></select></td>
-    <td><button class="small" data-nudge="${i}">Nudge</button></td></tr>`).join("");
+    <td><button class="small" data-nudge="${i}">Nudge</button></td></tr>`).join("") +
+    silent.map(p => `<tr><td>${p.description || "USB serial"}<br><span class="hint">${p.device}${p.serial_number ? " · serial " + p.serial_number : ""}</span></td>
+    <td colspan="4" class="hint">No motor answered. Check its power and cable, or power-cycle it and Detect again.</td></tr>`).join("");
   $("detectTbl").querySelectorAll("[data-motor]").forEach(sel => sel.onchange = async () => {
     const m = motors[sel.dataset.motor], prev = m.assigned;
     try {
@@ -601,7 +603,7 @@ function renderDetect(motors) {
       motors.forEach(x => { if (x !== m && x.assigned === sel.value) x.assigned = null; });
       m.assigned = sel.value || null;
     } catch (e) { sel.value = prev || ""; }
-    renderDetect(motors);
+    renderDetect(motors, silent);
   });
   $("detectTbl").querySelectorAll("[data-nudge]").forEach(b => b.onclick = async () => {
     const m = motors[b.dataset.nudge];

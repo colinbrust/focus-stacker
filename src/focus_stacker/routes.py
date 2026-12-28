@@ -31,12 +31,6 @@ rotator_settings = {"velocity": 5.0, "fast_velocity": 60.0, "accel": 10.0, "coun
 slider = Axis("slider", motor, settings)
 rotator = Axis("rotator", rotator_motor, rotator_settings)
 AXES = (slider, rotator)
-for _axis in AXES:
-    try:
-        use_saved_adapter(_axis)
-    except Exception:
-        pass  # reported when connecting
-
 store = ProgramStore(config.PROGRAMS_FILE)
 devices = DeviceStore(config.DEVICES_FILE)
 RESET_WAIT_S = 5.0   # how long a reset motor gets to answer again
@@ -53,6 +47,28 @@ def use_saved_adapter(axis: Axis, ports=None) -> dict | None:
                                 "isn't plugged in. Plug it in, or run Detect.")
     axis.motor.port, axis.motor.addr = device, saved["address"]
     return saved
+
+def shares_port(axis: Axis) -> bool:
+    """Another motor is set to the same port: a daisy chain, where a command to every motor
+    (used to give a reset motor its address back) would rename all of them."""
+    return any(a is not axis and a.motor.port == axis.motor.port for a in AXES)
+
+
+def connect_axis(axis: Axis):
+    if axis.motor.connected:
+        return
+    use_saved_adapter(axis)
+    if not axis.motor.port:
+        raise NotConnectedError(f"The {axis.key} isn't assigned to a motor yet. Click Detect and choose "
+                                f"which motor is the {axis.key}.")
+    axis.motor.connect(recover=not shares_port(axis))
+
+
+for _axis in AXES:
+    try:
+        use_saved_adapter(_axis)
+    except Exception:
+        pass  # reported when connecting
 
 runner = ProgramRunner(slider, rotator)
 sony, red = cameras.build()
@@ -92,9 +108,7 @@ def axis_routes(axis: Axis, settings_model) -> APIRouter:
 
     @r.post("/connect")
     def connect():
-        if not m.connected:
-            use_saved_adapter(axis)
-        m.connect()
+        connect_axis(axis)
         return {"connected": True, "port": m.port}
 
     @r.post("/disconnect")
@@ -174,7 +188,7 @@ def axis_routes(axis: Axis, settings_model) -> APIRouter:
                     break
                 except BadReplyError:
                     # The reset clears the motor's address; give it back once it is up again
-                    if m.recover_address():
+                    if not shares_port(axis) and m.recover_address():
                         break
                     if time.monotonic() > deadline:
                         raise BadReplyError(
@@ -283,13 +297,20 @@ def detect():
             _assign(Assign(axis="slider", device=found[0]["device"], address=found[0]["address"]), ports)
             found[0]["assigned"] = "slider"
             message = "One motor found; it is now the slider."
+        elif set(saved) == {"slider"} and len(found) == 2 and [m["assigned"] for m in found].count("slider") == 1:
+            new = next(m for m in found if not m["assigned"])  # the slider is known: the other is the rotator
+            if not rotator.motor.connected:
+                _assign(Assign(axis="rotator", device=new["device"], address=new["address"]), ports)
+                new["assigned"] = "rotator"
+                message = "The new motor is now the rotator. Use Nudge to check."
         for axis in AXES:  # re-point assigned motors at wherever their adapters are now
             if not axis.motor.connected:
                 try:
                     use_saved_adapter(axis, ports)
                 except NotConnectedError:
                     pass
-        return {"ports": [adapter(p) for p in ports], "motors": found, "message": message}
+        silent = [adapter(p) for p in ports if not any(m["device"] == p.device for m in found)]
+        return {"ports": [adapter(p) for p in ports], "motors": found, "silent": silent, "message": message}
 
 
 def _assign(a: Assign, ports=None):

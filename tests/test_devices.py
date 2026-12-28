@@ -216,3 +216,40 @@ def test_nudge_refuses_a_faulted_motor(client, rig):
     r = client.post("/api/nudge", json={"device": "/dev/ttyUSB0", "address": 1})
     assert r.status_code == 409 and "Reset it first" in r.json()["detail"]
     assert "G" not in rig.slide.log
+
+
+def test_unassigned_rotator_never_renames_the_slider(client, rig, monkeypatch):
+    """The rotator used to fall back to the slider's port and give the slider's freshly powered
+    motor address 2, after which the slider answered nowhere."""
+    rig.slide.addr = rig.rot.addr = 0  # both just powered on
+    client.post("/api/assign", json={"axis": "slider", "device": "/dev/ttyUSB0", "address": 1})
+    monkeypatch.setattr(routes.rotator_motor, "port", "")
+    r = client.post("/api/rotator/connect", json={})
+    assert r.status_code == 409 and "Detect" in r.json()["detail"]
+    assert not any(c.startswith("SADDR") for c in rig.slide.log)
+    assert client.post("/api/connect", json={}).status_code == 200 and rig.slide.addr == 1
+
+
+def test_motors_set_to_one_port_are_not_given_addresses(client, rig, monkeypatch):
+    rig.slide.addr = 0
+    monkeypatch.setattr(routes.motor, "port", "/dev/ttyUSB0")
+    monkeypatch.setattr(routes.rotator_motor, "port", "/dev/ttyUSB0")  # SM_ROTATOR_PORT = SM_PORT
+    assert client.post("/api/rotator/connect", json={}).status_code == 502
+    assert rig.slide.addr == 0 and "SADDR2" not in rig.slide.log
+
+
+def test_new_motor_becomes_the_rotator(client, rig):
+    rig.ports.pop()
+    client.post("/api/detect", json={})  # one motor: the slider
+    rig.ports.append(port("/dev/ttyUSB1", "B2", "1-1.2"))
+    r = client.post("/api/detect", json={}).json()
+    assert [(m["device"], m["assigned"]) for m in r["motors"]] == [("/dev/ttyUSB0", "slider"), ("/dev/ttyUSB1", "rotator")]
+    assert client.post("/api/rotator/connect", json={}).status_code == 200
+    client.post("/api/rotator/move", json={"position": 50})
+    assert "P=50" in rig.rot.log and "P=50" not in rig.slide.log
+
+
+def test_silent_adapter_is_listed(client, rig):
+    rig.buses["/dev/ttyUSB1"].motors.clear()
+    r = client.post("/api/detect", json={}).json()
+    assert [p["device"] for p in r["silent"]] == ["/dev/ttyUSB1"]
