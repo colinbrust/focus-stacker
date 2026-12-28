@@ -225,3 +225,6 @@ __marimo__/
 # Which USB adapter is which motor, set by Detect (per machine)
 devices.json
 devices.json.tmp
+
+# Local settings for the service (see README)
+focus-stacker.env

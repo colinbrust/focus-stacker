@@ -1,0 +1,21 @@
+# Template: deploy/install-service.sh fills in {{USER}}, {{ROOT}}, {{HARDWARE}} and {{PORT}}.
+[Unit]
+Description=Focus Stacker (slider, rotator and cameras)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{USER}}
+WorkingDirectory={{ROOT}}
+Environment=FS_HARDWARE={{HARDWARE}}
+Environment=PYTHONUNBUFFERED=1
+# Optional overrides (SM_BAUD=..., FS_RED_GPIO=..., one per line). The leading - means it may be missing.
+EnvironmentFile=-{{ROOT}}/focus-stacker.env
+ExecStart={{ROOT}}/.venv/bin/uvicorn focus_stacker.app:app --host 0.0.0.0 --port {{PORT}}
+# On stop, systemd sends SIGTERM: the app ends any job, stops the motors and stops the RED recording.
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

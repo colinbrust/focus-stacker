@@ -20,6 +20,32 @@ With motors, reachable from other devices on the network:
 Then open `http://<pi-ip>:8000`. On a Mac the port looks like `/dev/tty.usbserial-XXXX`.
 `FS_HARDWARE=gpio` drives the camera pins; without it they are only logged.
 
+### On the Pi, as a background service
+
+    ./deploy/install-service.sh
+
+This installs the dependencies and sets up a systemd service that starts on boot and restarts if
+it crashes. Then open `http://<pi-hostname>.local:8000`. Run the script again after each
+`git pull` to install any new dependencies and restart.
+
+| Task | Command |
+| --- | --- |
+| Status | `systemctl status focus-stacker` |
+| Live logs | `journalctl -u focus-stacker -f` |
+| Restart | `sudo systemctl restart focus-stacker` |
+| Stop until next boot | `sudo systemctl stop focus-stacker` |
+| Remove | `./deploy/install-service.sh --uninstall` |
+
+- `--dummy` runs it with the camera pins only logged. `--port 8001` uses another port. If
+  photo-synthesizer's service is on the same Pi, it already has 8000, so this one uses 8001.
+  The port is kept on later reinstalls.
+- Your user needs to be in the `dialout` group (USB serial) and the `gpio` group (camera pins).
+  The script warns if not. Fix with `sudo usermod -aG dialout,gpio $USER`, then reboot.
+- Other settings go in `focus-stacker.env` in the project folder, one `NAME=value` per line
+  (see Configuration). It isn't in git. Restart the service after editing it.
+- Stopping the service ends any running job, stops the motors and stops a RED recording.
+- The service doesn't connect to the motors at boot. Open the page and click **Connect**.
+
 ### Finding the motors
 
 Click **Detect** in the header. It asks every USB serial adapter for motors at addresses 1 to 4
