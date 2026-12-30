@@ -110,6 +110,7 @@ class SmsShot(_Shot):
     velocity: float = Field(5, gt=0)              # RPM for the moves between photos
     accel: float = Field(10, gt=0)
     alternate: bool = False                       # every other pass runs stop to start
+    return_velocity: float | None = Field(None, gt=0)  # RPM back to start (and to the first photo); None = velocity
     settle_s: float = Field(0.5, ge=0, le=600)    # after each move, before the photo
     focus_s: float = Field(0.5, ge=0, le=10)      # half-press before the shutter
     press_s: float = Field(0.5, ge=0.05, le=10)   # shutter held down
@@ -134,6 +135,7 @@ class ContinuousShot(_Shot):
     preroll_s: float = Field(0.5, ge=0, le=60)    # recording starts this long before start
     postroll_s: float = Field(0.5, ge=0, le=60)   # and stops this long after stop
     alternate: bool = True                        # every other pass runs stop to start
+    return_velocity: float | None = Field(None, gt=0)  # RPM to the run-up before each pass; None = speed
     pause_s: float = Field(3, ge=0, le=600)       # after recording stops, before the next pass
     rotator: RotatorPlan = RotatorPlan()
 

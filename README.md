@@ -188,7 +188,9 @@ Both modes repeat a slider pass once for each rotator division, turning the subj
 With **1 pass** the rotator isn't used and doesn't need to be connected. Turns are rounded from the
 starting angle, so rounding errors don't add up. **Finish the revolution** turns on to where it began.
 **Each pass: alternates direction** runs every other pass from Stop to Start, so the slider doesn't
-return between passes.
+return between passes. Moves that aren't filmed or photographed (to the first photo, back to
+Start, to the run-up) use **Return speed** (default 30 RPM; empty = the shot's own speed), with the
+shot's acceleration.
 
 Slider distances can be entered in counts, motor revolutions or mm. mm only works once **Travel per rev**
 is set under Motor Setup → Slider. **Here** copies the slider's current position, and ⏮/⏭ copy a limit.

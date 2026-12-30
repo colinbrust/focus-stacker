@@ -296,3 +296,42 @@ def test_continuous_job_stops_when_the_camera_does_not_record(client, rig, monke
     wait_for(lambda: not routes.runner.running)
     s = routes.runner.status()
     assert s["state"] == "error" and "didn't start recording" in s["message"], s
+
+
+class SpeedLog(LoggingSim):
+    """Records the speed (V=) each move target (P=) was sent with."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.moves = []
+
+    def _execute(self, c):
+        if c.startswith("P="):
+            self.moves.append((int(c[2:]), self.v))
+        super()._execute(c)
+
+
+def test_sms_returns_to_start_at_return_speed(client, rig, monkeypatch):
+    from focus_stacker.protocol import V_PER_RPM
+    slide = SpeedLog()
+    monkeypatch.setattr(routes.motor, "ser", slide)
+    shot = FAST | {"start": 0, "stop": 1000, "photos": 3, "velocity": 100, "return_velocity": 400,
+                   "rotator": ROT | {"divisions": 2}}
+    assert client.post("/api/shots/sms/start", json=shot).status_code == 200
+    finished()
+    rpm = [(p, round(v / V_PER_RPM)) for p, v in slide.moves]
+    assert rpm == [(0, 400), (500, 100), (1000, 100), (0, 400), (500, 100), (1000, 100)]
+
+
+def test_continuous_goes_to_the_run_up_at_return_speed(client, rig, monkeypatch):
+    from focus_stacker.protocol import V_PER_RPM
+    slide = SpeedLog()
+    monkeypatch.setattr(routes.motor, "ser", slide)
+    shot = CONT | {"alternate": False, "return_velocity": 300, "rotator": ROT | {"divisions": 2}}
+    plan = client.post("/api/shots/continuous/plan", json=shot).json()
+    slow = client.post("/api/shots/continuous/plan", json=shot | {"return_velocity": None}).json()
+    assert plan["estimate_s"] < slow["estimate_s"]
+    assert client.post("/api/shots/continuous/start", json=shot).status_code == 200
+    finished()
+    rpm = [(p, round(v / V_PER_RPM)) for p, v in slide.moves]
+    assert rpm == [(plan["run_from"], 300), (plan["run_to"], 60)] * 2

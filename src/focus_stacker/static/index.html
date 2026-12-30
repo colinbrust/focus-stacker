@@ -255,6 +255,8 @@
           <div class="grid" style="margin-top:10px">
             <div><label>Speed between photos (RPM)</label><input id="s_velocity" type="number" step="any" value="5"></div>
             <div><label>Acceleration (rev/s²)</label><input id="s_accel" type="number" step="any" value="10"></div>
+            <div><label title="Back to Start between passes, and to the first photo. Empty: the speed between photos">
+              Return speed (RPM)</label><input id="s_return" type="number" step="any" min="0" value="30" placeholder="same"></div>
             <div><label>Each pass</label><select id="s_order">
               <option value="same">starts at Start</option><option value="alt">alternates direction</option></select></div>
           </div>
@@ -296,6 +298,8 @@
             <div><label class="inline"><input type="radio" name="c_speedby" id="c_bydur"> Start to Stop takes (s)</label>
               <input id="c_dur" type="number" step="any" min="0" value="60" style="margin-top:4px"></div>
             <div><label>Acceleration (rev/s²)</label><input id="c_accel" type="number" step="any" value="10" style="margin-top:4px"></div>
+            <div><label title="To the run-up before each pass, not filmed. Empty: the recording speed">Return speed (RPM)</label>
+              <input id="c_return" type="number" step="any" min="0" value="30" placeholder="same" style="margin-top:4px"></div>
           </div>
           <div class="grid" style="margin-top:10px">
             <div><label>Record before Start (s)</label><input id="c_preroll" type="number" step="any" min="0" value="0.5"></div>
@@ -759,6 +763,7 @@ for (const p of ["s_", "c_"]) {
 }
 
 const num = id => $(id).valueAsNumber;
+const optNum = id => $(id).value.trim() === "" ? null : num(id);  // empty: use the shot's own speed
 function rotPlan(p) {
   return {divisions: Math.round(num(p + "div")), direction: Number($(p + "dir").value) * rdir(), velocity: num(p + "rvel"),
           accel: num(p + "racc"), settle_s: num(p + "rsettle"), finish_revolution: $(p + "finish").checked};
@@ -767,7 +772,8 @@ function rotPlan(p) {
 function smsBody() {
   const b = {start: counts("s_start"), stop: counts("s_stop"), velocity: num("s_velocity"), accel: num("s_accel"),
              alternate: $("s_order").value === "alt", settle_s: num("s_settle"), focus_s: num("s_focus"),
-             press_s: num("s_press"), after_s: num("s_after"), rotator: rotPlan("s_")};
+             press_s: num("s_press"), after_s: num("s_after"), return_velocity: optNum("s_return"),
+             rotator: rotPlan("s_")};
   if ($("s_bystep").checked) { b.step = counts("s_step"); b.include_stop = $("s_incl").checked; }
   else b.photos = Math.round(num("s_photos"));
   return b;
@@ -782,7 +788,7 @@ function contSpeed() {
 function contBody() {
   return {start: counts("c_start"), stop: counts("c_stop"), speed: contSpeed(), accel: num("c_accel"),
           preroll_s: num("c_preroll"), postroll_s: num("c_postroll"), pause_s: num("c_pause"),
-          alternate: $("c_order").value === "alt", rotator: rotPlan("c_")};
+          alternate: $("c_order").value === "alt", return_velocity: optNum("c_return"), rotator: rotPlan("c_")};
 }
 
 function rotText(p) {

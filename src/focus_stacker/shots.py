@@ -83,7 +83,7 @@ def plan_sms(shot: SmsShot, slider: dict, rotator: dict) -> dict:
     per_photo = shot.settle_s + shot.focus_s + shot.press_s + shot.after_s
     pass_s = len(positions) * per_photo + sum(
         move_s(b - a, shot.velocity, shot.accel) for a, b in zip(positions, positions[1:]))
-    back_s = 0.0 if shot.alternate else move_s(positions[-1] - positions[0], shot.velocity, shot.accel)
+    back_s = 0.0 if shot.alternate else move_s(positions[-1] - positions[0], _return_rpm(shot), shot.accel)
     n = shot.rotator.divisions
     steps = sorted({abs(b - a) for a, b in zip(positions, positions[1:])})
     return {**rot, "positions": positions, "photos_per_pass": len(positions), "photos": len(positions) * n,
@@ -109,11 +109,16 @@ def plan_continuous(shot: ContinuousShot, slider: dict, rotator: dict) -> dict:
     rot = _rotator_summary(shot.rotator, rotator)
     n = shot.rotator.divisions
     run_s = move_s(run_to - run_from, shot.speed, shot.accel)
-    back_s = 0.0 if shot.alternate else move_s(run_to - run_from, shot.speed, shot.accel)
+    back_s = 0.0 if shot.alternate else move_s(run_to - run_from, _return_rpm(shot), shot.accel)
     record_s = abs(record_to - record_from) / v
     return {**rot, "run_from": run_from, "run_to": run_to, "runup_counts": round(runup),
             "record_from": record_from, "record_to": record_to, "record_s": record_s,
             "estimate_s": n * (run_s + shot.pause_s) + (n - 1) * (back_s + rot["turn_s"])}
+
+
+def _return_rpm(shot: SmsShot | ContinuousShot) -> float:
+    """Speed for getting into place for a pass, which isn't filmed: the return speed if set."""
+    return shot.return_velocity or (shot.velocity if isinstance(shot, SmsShot) else shot.speed)
 
 
 def _axes_for(runner: ProgramRunner, r: RotatorPlan):
@@ -197,8 +202,9 @@ def _run_sms(runner: ProgramRunner, shot: SmsShot, plan: dict, sony: SonyCamera,
         positions = plan["positions"][::-1] if shot.alternate and k % 2 else plan["positions"]
         for i, pos in enumerate(positions):
             where = f"{label}, photo {i + 1}/{len(positions)}"
-            runner.move(slider, pos, shot.velocity, shot.accel, f"{where}: moving", cancelled, check,
-                        motor_may_be_off=first_move)
+            rpm = _return_rpm(shot) if i == 0 else shot.velocity  # to the pass's first photo: returning
+            runner.move(slider, pos, rpm, shot.accel, f"{where}: {'returning' if i == 0 else 'moving'}",
+                        cancelled, check, motor_may_be_off=first_move)
             first_move = False
             runner.wait(shot.settle_s, cancelled)
             runner.phase = f"{where}: shooting"
@@ -231,7 +237,7 @@ def _run_continuous(runner: ProgramRunner, shot: ContinuousShot, plan: dict, red
             rec_on, rec_off = marks[::-1] if reverse else marks
             if targets and k > 0:
                 _turn(runner, shot.rotator, targets[k], label, cancelled, first=k == 1)
-            runner.move(slider, run_from, shot.speed, shot.accel, f"{label}: going to the run-up",
+            runner.move(slider, run_from, _return_rpm(shot), shot.accel, f"{label}: going to the run-up",
                         cancelled, check, motor_may_be_off=k == 0)
             d = 1 if run_to > run_from else -1
             times = {}
