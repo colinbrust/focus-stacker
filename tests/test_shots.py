@@ -371,3 +371,9 @@ def test_sms_over_an_angle_range(client, rig, monkeypatch):
     assert s["done"] == 6
     turns = [c for c in rig["rotator"].log if c.startswith("P=")]
     assert turns == ["P=3770", "P=4315", "P=4860"]  # to 17° first, then 71.5° and 126°
+
+
+def test_zero_to_360_is_a_full_turn():
+    r = RotatorPlan(mode="range", start_deg=0, stop_deg=360, divisions=5, finish_revolution=False)
+    assert r.span_deg == 360
+    assert rotation_targets(0, 3600, r) == [0, 900, 1800, 2700, 3600, 3600]

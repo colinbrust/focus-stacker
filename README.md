@@ -184,14 +184,14 @@ Positions are in encoder counts (2000 per revolution), velocity in RPM, accelera
 
 ## Shot Setup
 
-Both modes repeat a slider pass once for each rotator pass, turning the subject between passes. The
-rotator either goes **all the way round** (passes spread over 360°, starting wherever it is; with
-**1 pass** the rotator isn't used and doesn't need to be connected; **Finish the revolution** turns on
-to where it began), or **from one angle to another**: for example 17° to 126° clockwise with 5 passes
-shoots at 17°, 44.25°, 71.5°, 98.75° and 126°. Angles are from the rotator's zero, as the page shows
-them (after Reverse direction). It first turns to the start angle the short way, on whichever turn it
-is nearest to; **Turn back to the start angle** returns there at the end. Turns are rounded from the
-first pass, so rounding errors don't add up.
+Both modes repeat a slider pass at each rotator position. Under **Rotator**, give a **Start position**
+and an **End position** in degrees and a **Number of steps** between them (or the degrees per step).
+A pass is shot at the start position and after each step: 17° to 126° clockwise in 4 steps shoots at
+17°, 44.25°, 71.5°, 98.75° and 126°. **0 steps** means the rotator isn't used and needn't be connected.
+Positions are from the rotator's zero, as the page shows them (after Reverse direction), and 0 to 360
+is one full turn. It first turns to the start position the short way, on whichever turn it is nearest
+to; **Turn back to the start position** returns there at the end. Each position is rounded from the
+first, so rounding errors don't add up.
 
 **Position the slider and subject**, at the top of Shot Setup, has hold-to-jog arrows (slow or fast:
 Motor Setup's Velocity and Fast velocity), steps of a chosen size (slider units, or degrees), and Go to

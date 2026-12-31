@@ -112,7 +112,9 @@ class RotatorPlan(_Shot):
         """Degrees turned from the first pass to the last."""
         if self.mode == "full":
             return 360 - 360 / self.divisions
-        return (self.direction * (self.stop_deg - self.start_deg)) % 360
+        diff = self.stop_deg - self.start_deg
+        span = (self.direction * diff) % 360
+        return 360.0 if span == 0 and diff != 0 else span  # 0 to 360: a full turn
 
     @property
     def uses_rotator(self) -> bool:
@@ -122,9 +124,9 @@ class RotatorPlan(_Shot):
     def _check_range(self):
         if self.mode == "range":
             if self.divisions < 2:
-                raise ValueError("an angle range needs at least 2 passes (start and stop)")
+                raise ValueError("an angle range needs at least 1 step")
             if self.span_deg == 0:
-                raise ValueError("start and stop angles must differ")
+                raise ValueError("start and end positions must differ")
         return self
 
 

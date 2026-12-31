@@ -266,7 +266,7 @@
             <input id="sr_step" class="stepin" type="number" step="any" min="0" value="5" title="Step size in degrees">
             <button id="sr_fwd" title="Step clockwise">+</button>
             <span style="width:6px"></span>
-            <button id="sr_toStart">Go to start angle</button><button id="sr_toStop">Go to stop angle</button>
+            <button id="sr_toStart">Go to start position</button><button id="sr_toStop">Go to end position</button>
           </div>
         </div>
         <p class="hint" style="margin-bottom:0">Hold an arrow to jog, or step by the amount between − and +.
@@ -277,7 +277,7 @@
       <!-- SMS -->
       <div class="tab active" id="tab-sms">
         <p class="hint" style="margin-top:0">The Sony takes a photo at every slider position. After each pass, the
-          rotator turns the subject and the pass is repeated, all the way round or over a range of angles.</p>
+          rotator turns the subject one step and the pass is repeated, from its start position to its end position.</p>
         <fieldset><legend>Slider</legend>
           <div class="grid">
             <div><label>Start</label><div class="pick"><input id="s_start" class="dist" type="number" step="any" value="0">
@@ -324,7 +324,7 @@
       <div class="tab" id="tab-cont">
         <p class="hint" style="margin-top:0">The RED records while the slider moves at constant speed from Start to
           Stop. The slider speeds up before Start and slows down after Stop, so neither is recorded. After each pass,
-          the rotator turns the subject and the pass is repeated, all the way round or over a range of angles.</p>
+          the rotator turns the subject one step and the pass is repeated, from its start position to its end position.</p>
         <fieldset><legend>Slider</legend>
           <div class="grid">
             <div><label>Start</label><div class="pick"><input id="c_start" class="dist" type="number" step="any" value="0">
@@ -706,10 +706,9 @@ function rotStepBy(deg) {
 }
 function rotGo(which) {
   const m = shotMode();
-  if (!isRange(m)) { $("err").textContent = "Pick \"From one angle to another\" under Rotator to set start and stop angles"; return; }
   return rotToNearest(Number($(m + which).value));
 }
-$("sr_toStart").onclick = () => rotGo("rstart");
+$("sr_toStart").onclick = () => rotGo("rstart");  // the start and end positions under Rotator
 $("sr_toStop").onclick = () => rotGo("rstop");
 
 $("vGo").onclick = () => startMotion(AXES[$("vAxis").value].path + "velocity",
@@ -837,61 +836,46 @@ document.querySelectorAll("[data-limit]").forEach(b => b.onclick = () => {
 
 // The rotator fields are the same in both modes
 function rotatorFields(p) {
-  return `<div class="row" style="gap:18px;margin-bottom:10px">
-    <label class="inline"><input type="radio" name="${p}rmode" id="${p}full" checked> All the way round</label>
-    <label class="inline"><input type="radio" name="${p}rmode" id="${p}range"> From one angle to another</label>
-  </div>
-  <div class="grid" id="${p}rangeFields" style="margin-bottom:10px">
-    <div><label>Start angle (°)</label><div class="pick"><input id="${p}rstart" type="number" step="any" min="0" max="360" value="0">
+  return `<div class="grid">
+    <div><label>Start position (°)</label><div class="pick"><input id="${p}rstart" type="number" step="any" min="0" max="360" value="0">
       <button class="small" data-rhere="${p}rstart" title="The rotator's current angle">Here</button></div></div>
-    <div><label>Stop angle (°)</label><div class="pick"><input id="${p}rstop" type="number" step="any" min="0" max="360" value="90">
+    <div><label>End position (°)</label><div class="pick"><input id="${p}rstop" type="number" step="any" min="0" max="360" value="90">
       <button class="small" data-rhere="${p}rstop" title="The rotator's current angle">Here</button></div></div>
-  </div>
-  <div class="grid">
-    <div><label id="${p}divLabel">Passes around 360°</label><input id="${p}div" type="number" min="1" step="1" value="24"></div>
-    <div><label>= degrees between passes</label><input id="${p}deg" type="number" step="any" min="0.01" value="15"></div>
-    <div><label>Direction</label><select id="${p}dir"><option value="1">clockwise</option><option value="-1">counter-clockwise</option></select></div>
+    <div><label>Number of steps</label><input id="${p}rsteps" type="number" min="0" step="1" value="4"></div>
+    <div><label>= degrees per step</label><input id="${p}deg" type="number" step="any" min="0.01" value="22.5"></div>
   </div>
   <div class="grid" style="margin-top:10px">
+    <div><label>Direction</label><select id="${p}dir"><option value="1">clockwise</option><option value="-1">counter-clockwise</option></select></div>
     <div><label>Speed (RPM)</label><input id="${p}rvel" type="number" step="any" value="5"></div>
     <div><label>Acceleration (rev/s²)</label><input id="${p}racc" type="number" step="any" value="10"></div>
     <div><label>Settle after turning (s)</label><input id="${p}rsettle" type="number" step="any" min="0" value="1"></div>
-    <div style="align-self:end"><label class="inline"><input type="checkbox" id="${p}finish" checked> <span id="${p}finishLabel">Finish the revolution after the last pass</span></label></div>
   </div>
-  <p class="hint" style="margin-bottom:0" id="${p}rhint"></p>`;
+  <div class="row" style="margin-top:10px">
+    <label class="inline"><input type="checkbox" id="${p}finish" checked> Turn back to the start position after the last pass</label>
+  </div>
+  <p class="hint" style="margin-bottom:0">A slider pass is shot at the start position, then after each step, ending
+    at the end position: 4 steps = 5 passes. 0 steps = the rotator isn't used. Positions are from the rotator's
+    zero (Zero in Motor Setup), as shown above; 0 to 360 is one full turn. It goes to the start position first,
+    the short way.</p>`;
 }
 $("s_rot").innerHTML = rotatorFields("s_");
 $("c_rot").innerHTML = rotatorFields("c_");
 
-const isRange = p => $(p + "range").checked;
-function rotSpan(p) {  // degrees from the first pass to the last, as the server works it out
-  if (!isRange(p)) return null;
-  const d = Number($(p + "dir").value);
-  return (((d * (Number($(p + "rstop").value) - Number($(p + "rstart").value))) % 360) + 360) % 360;
+const rotSteps = p => Math.max(0, Math.round(Number($(p + "rsteps").value) || 0));
+function rotSpan(p) {  // degrees from the start position to the end, as the server works it out
+  const d = Number($(p + "dir").value), diff = Number($(p + "rstop").value) - Number($(p + "rstart").value);
+  const span = ((d * diff) % 360 + 360) % 360;
+  return span === 0 && diff !== 0 ? 360 : span;
 }
-function syncRotDeg(p) {  // passes -> degrees between them
-  const n = Math.max(1, Math.round($(p + "div").value));
-  const deg = isRange(p) ? (n > 1 ? rotSpan(p) / (n - 1) : 0) : 360 / n;
-  $(p + "deg").value = +deg.toFixed(4);
-}
-function updateRotMode(p) {
-  const range = isRange(p);
-  $(p + "rangeFields").style.display = range ? "" : "none";
-  $(p + "divLabel").textContent = range ? "Passes, counting start and stop" : "Passes around 360°";
-  $(p + "finishLabel").textContent = range ? "Turn back to the start angle after the last pass"
-                                           : "Finish the revolution after the last pass";
-  $(p + "rhint").innerHTML = range
-    ? "Angles are from the rotator's zero (set with Zero in Motor Setup), as shown above. It goes to the start angle first, the short way, then turns in the chosen direction."
-    : "Starts wherever the rotator is. 1 pass = no turning; the rotator is not needed.";
-  syncRotDeg(p);
+function syncRotDeg(p) {  // steps -> degrees per step
+  const n = rotSteps(p);
+  $(p + "deg").value = n ? +(rotSpan(p) / n).toFixed(4) : 0;
 }
 for (const p of ["s_", "c_"]) {
-  $(p + "div").addEventListener("input", () => syncRotDeg(p));
-  for (const id of ["rstart", "rstop", "dir"]) $(p + id).addEventListener("input", () => syncRotDeg(p));
-  for (const id of ["full", "range"]) $(p + id).addEventListener("change", () => updateRotMode(p));
-  $(p + "deg").addEventListener("change", () => {  // degrees -> the nearest whole number of passes
+  for (const id of ["rsteps", "rstart", "rstop", "dir"]) $(p + id).addEventListener("input", () => syncRotDeg(p));
+  $(p + "deg").addEventListener("change", () => {  // degrees -> the nearest whole number of steps
     const deg = Number($(p + "deg").value);
-    if (deg > 0) $(p + "div").value = Math.max(isRange(p) ? 2 : 1, Math.round(isRange(p) ? rotSpan(p) / deg + 1 : 360 / deg));
+    if (deg > 0) $(p + "rsteps").value = Math.max(1, Math.round(rotSpan(p) / deg));
     syncRotDeg(p); saveForm(); schedulePlans();
   });
 }
@@ -905,8 +889,9 @@ document.querySelectorAll("[data-rhere]").forEach(b => b.onclick = () => {
 
 const num = id => $(id).valueAsNumber;
 const optNum = id => $(id).value.trim() === "" ? null : num(id);  // empty: use the shot's own speed
-function rotPlan(p) {  // the server applies Reverse direction
-  return {mode: isRange(p) ? "range" : "full", divisions: Math.round(num(p + "div")),
+function rotPlan(p) {  // the server applies Reverse direction; 0 steps: no rotator
+  const steps = rotSteps(p);
+  return {mode: steps ? "range" : "full", divisions: steps + 1,
           start_deg: num(p + "rstart"), stop_deg: num(p + "rstop"),
           direction: Number($(p + "dir").value), velocity: num(p + "rvel"),
           accel: num(p + "racc"), settle_s: num(p + "rsettle"), finish_revolution: $(p + "finish").checked};
@@ -935,12 +920,9 @@ function contBody() {
 }
 
 function rotText(p) {
-  if (!p.uses_rotator) return "No turning (1 pass).";
-  const turn = `turning <b>${+p.degrees_per_pass.toFixed(3)}°</b> (${+p.counts_per_turn.toFixed(1)} counts) between them`;
-  if (p.rotator_mode === "range") {
-    return `<b>${p.passes}</b> passes over <b>${+p.span_deg.toFixed(3)}°</b>, ${turn}.`;
-  }
-  return `<b>${p.passes}</b> passes, ${turn}.`;
+  if (!p.uses_rotator) return "No turning (0 steps).";
+  return `<b>${p.passes}</b> passes over <b>${+p.span_deg.toFixed(3)}°</b>: <b>${p.passes - 1}</b> steps of ` +
+    `<b>${+p.degrees_per_pass.toFixed(3)}°</b> (${+p.counts_per_turn.toFixed(1)} counts).`;
 }
 
 function smsText(p) {
@@ -1036,7 +1018,7 @@ document.onkeydown = e => {
 };
 
 loadForm();
-updateRotMode("s_"); updateRotMode("c_");
+syncRotDeg("s_"); syncRotDeg("c_");
 poll();
 schedulePlans();
 </script>
