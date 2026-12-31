@@ -184,9 +184,19 @@ Positions are in encoder counts (2000 per revolution), velocity in RPM, accelera
 
 ## Shot Setup
 
-Both modes repeat a slider pass once for each rotator division, turning the subject between passes.
-With **1 pass** the rotator isn't used and doesn't need to be connected. Turns are rounded from the
-starting angle, so rounding errors don't add up. **Finish the revolution** turns on to where it began.
+Both modes repeat a slider pass once for each rotator pass, turning the subject between passes. The
+rotator either goes **all the way round** (passes spread over 360°, starting wherever it is; with
+**1 pass** the rotator isn't used and doesn't need to be connected; **Finish the revolution** turns on
+to where it began), or **from one angle to another**: for example 17° to 126° clockwise with 5 passes
+shoots at 17°, 44.25°, 71.5°, 98.75° and 126°. Angles are from the rotator's zero, as the page shows
+them (after Reverse direction). It first turns to the start angle the short way, on whichever turn it
+is nearest to; **Turn back to the start angle** returns there at the end. Turns are rounded from the
+first pass, so rounding errors don't add up.
+
+**Position the slider and subject**, at the top of Shot Setup, has hold-to-jog arrows (slow or fast:
+Motor Setup's Velocity and Fast velocity), steps of a chosen size (slider units, or degrees), and Go to
+Start / Stop for the mode shown. Use **Here** beside a Start or Stop to copy the position. A jog always
+stops when the button is let go, the pointer is lost, or the window loses focus.
 **Each pass: alternates direction** runs every other pass from Stop to Start, so the slider doesn't
 return between passes. Moves that aren't filmed or photographed (to the first photo, back to
 Start, to the run-up) use **Return speed** (default 30 RPM; empty = the shot's own speed), with the

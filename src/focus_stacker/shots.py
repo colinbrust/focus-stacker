@@ -35,10 +35,26 @@ def runup_counts(rpm: float, accel: float) -> float:
     return v * v / (2 * a)
 
 
-def rotation_targets(base: int, counts_per_rev: int, r: RotatorPlan) -> list[int]:
-    """Rotator position for each pass, then where it ends. Rounded from base so errors don't add up."""
-    targets = [base + r.direction * round(k * counts_per_rev / r.divisions) for k in range(r.divisions)]
-    end = base + r.direction * counts_per_rev if r.finish_revolution and r.divisions > 1 else targets[-1]
+def rotation_targets(base: int, counts_per_rev: int, r: RotatorPlan, reverse: bool = False) -> list[int]:
+    """Rotator position for each pass, then where it ends. base is where it is now. Each is rounded
+    from the first, so rounding errors don't add up. reverse: the rotator's Reverse direction."""
+    flip = -1 if reverse else 1
+    sign = flip * r.direction
+    if r.mode == "full":
+        first = base
+        step = counts_per_rev / r.divisions
+    else:
+        # The start angle's position nearest to where the rotator is now, whichever turn that is on
+        raw = flip * r.start_deg / 360 * counts_per_rev
+        first = round(raw + counts_per_rev * round((base - raw) / counts_per_rev))
+        step = r.span_deg / (r.divisions - 1) / 360 * counts_per_rev
+    targets = [first + sign * round(k * step) for k in range(r.divisions)]
+    if not r.finish_revolution or not r.uses_rotator:
+        end = targets[-1]
+    elif r.mode == "full":
+        end = first + sign * counts_per_rev
+    else:
+        end = first
     return targets + [end]
 
 
@@ -51,10 +67,12 @@ def _check_limits(slider: dict, *positions: int):
 
 
 def _rotator_summary(r: RotatorPlan, rotator: dict) -> dict:
-    turn = rotator["counts_per_rev"] / r.divisions
-    return {"passes": r.divisions, "degrees_per_pass": 360 / r.divisions, "counts_per_turn": turn,
-            "turn_s": move_s(turn, r.velocity, r.accel) + r.settle_s if r.divisions > 1 else 0.0,
-            "uses_rotator": r.divisions > 1}
+    step_deg = 360 / r.divisions if r.mode == "full" else r.span_deg / (r.divisions - 1)
+    turn = rotator["counts_per_rev"] * step_deg / 360
+    return {"passes": r.divisions, "degrees_per_pass": step_deg, "counts_per_turn": turn,
+            "rotator_mode": r.mode, "span_deg": r.span_deg,
+            "turn_s": move_s(turn, r.velocity, r.accel) + r.settle_s if r.uses_rotator else 0.0,
+            "uses_rotator": r.uses_rotator}
 
 
 def sms_positions(shot: SmsShot) -> list[int]:
@@ -122,7 +140,7 @@ def _return_rpm(shot: SmsShot | ContinuousShot) -> float:
 
 
 def _axes_for(runner: ProgramRunner, r: RotatorPlan):
-    return [runner.slider] + ([runner.rotator] if r.divisions > 1 else [])
+    return [runner.slider] + ([runner.rotator] if r.uses_rotator else [])
 
 
 def start_sms(runner: ProgramRunner, shot: SmsShot, sony: SonyCamera):
@@ -146,7 +164,7 @@ def start_continuous(runner: ProgramRunner, shot: ContinuousShot, red: RedRecord
 def start_rotator_test(runner: ProgramRunner, r: RotatorPlan):
     """The rotator's part of a shot on its own: each turn, then the settle time, with no slider moves
     or photos. Checks the divisions and counts per turn."""
-    if r.divisions < 2:
+    if not r.uses_rotator:
         raise ProgramRejectedError("Test passes needs at least 2 passes")
     rot = _rotator_summary(r, runner.rotator.settings)
     with runner.manual_control():
@@ -156,13 +174,14 @@ def start_rotator_test(runner: ProgramRunner, r: RotatorPlan):
 
 def _run_rotator_test(runner: ProgramRunner, r: RotatorPlan, cancelled: threading.Event) -> str:
     targets = _rotator_plan(runner, r)
-    runner.done = 1  # the first pass is where it starts
-    for k in range(1, r.divisions):
-        _turn(runner, r, targets[k], f"pass {k + 1}/{r.divisions}", cancelled, first=k == 1)
+    for k in range(r.divisions):
+        if _turns_before(r, k):
+            _turn(runner, r, targets[k], f"pass {k + 1}/{r.divisions}", cancelled, first=k == _first_turn(r))
         runner.done = k + 1
     if targets[-1] != targets[-2]:
-        _turn(runner, r, targets[-1], "finishing the revolution", cancelled)
-    return f"Turned through {r.divisions} passes of {360 / r.divisions:g}°"
+        _turn(runner, r, targets[-1], _finish_label(r), cancelled)
+    step = 360 / r.divisions if r.mode == "full" else r.span_deg / (r.divisions - 1)
+    return f"Turned through {r.divisions} passes, {step:g}° apart"
 
 
 def _plan(fn, shot, runner: ProgramRunner) -> dict:
@@ -180,10 +199,25 @@ def _turn(runner: ProgramRunner, r: RotatorPlan, target: int, label: str, cancel
 
 
 def _rotator_plan(runner: ProgramRunner, r: RotatorPlan) -> list[int] | None:
-    if r.divisions == 1:
+    if not r.uses_rotator:
         return None
     base = runner.rotator.motor.report_int("RP")
-    return rotation_targets(base, runner.rotator.settings["counts_per_rev"], r)
+    s = runner.rotator.settings
+    return rotation_targets(base, s["counts_per_rev"], r, s.get("reverse", False))
+
+
+def _first_turn(r: RotatorPlan) -> int:
+    """The pass that is turned to first: an angle range goes to its start angle before pass 1;
+    a full turn starts where the rotator is."""
+    return 0 if r.mode == "range" else 1
+
+
+def _turns_before(r: RotatorPlan, k: int) -> bool:
+    return r.uses_rotator and k >= _first_turn(r)
+
+
+def _finish_label(r: RotatorPlan) -> str:
+    return "finishing the revolution" if r.mode == "full" else "turning back to the start angle"
 
 
 def _run_sms(runner: ProgramRunner, shot: SmsShot, plan: dict, sony: SonyCamera,
@@ -197,8 +231,8 @@ def _run_sms(runner: ProgramRunner, shot: SmsShot, plan: dict, sony: SonyCamera,
 
     for k in range(n):
         label = f"pass {k + 1}/{n}"
-        if targets and k > 0:
-            _turn(runner, shot.rotator, targets[k], label, cancelled, first=k == 1)
+        if targets and _turns_before(shot.rotator, k):
+            _turn(runner, shot.rotator, targets[k], label, cancelled, first=k == _first_turn(shot.rotator))
         positions = plan["positions"][::-1] if shot.alternate and k % 2 else plan["positions"]
         for i, pos in enumerate(positions):
             where = f"{label}, photo {i + 1}/{len(positions)}"
@@ -213,7 +247,7 @@ def _run_sms(runner: ProgramRunner, shot: SmsShot, plan: dict, sony: SonyCamera,
             runner.wait(shot.after_s, cancelled)
         runner.runs = k + 1
     if targets and targets[-1] != targets[n - 1]:
-        _turn(runner, shot.rotator, targets[-1], "finishing the revolution", cancelled)
+        _turn(runner, shot.rotator, targets[-1], _finish_label(shot.rotator), cancelled)
     return f"{runner.done} photos in {n} pass(es)"
 
 
@@ -235,8 +269,8 @@ def _run_continuous(runner: ProgramRunner, shot: ContinuousShot, plan: dict, red
             reverse = shot.alternate and k % 2
             run_from, run_to = ends[::-1] if reverse else ends
             rec_on, rec_off = marks[::-1] if reverse else marks
-            if targets and k > 0:
-                _turn(runner, shot.rotator, targets[k], label, cancelled, first=k == 1)
+            if targets and _turns_before(shot.rotator, k):
+                _turn(runner, shot.rotator, targets[k], label, cancelled, first=k == _first_turn(shot.rotator))
             runner.move(slider, run_from, _return_rpm(shot), shot.accel, f"{label}: going to the run-up",
                         cancelled, check, motor_may_be_off=k == 0)
             d = 1 if run_to > run_from else -1
@@ -265,7 +299,7 @@ def _run_continuous(runner: ProgramRunner, shot: ContinuousShot, plan: dict, red
             runner.phase = f"{label}: pause"
             runner.wait(shot.pause_s, cancelled)
         if targets and targets[-1] != targets[n - 1]:
-            _turn(runner, shot.rotator, targets[-1], "finishing the revolution", cancelled)
+            _turn(runner, shot.rotator, targets[-1], _finish_label(shot.rotator), cancelled)
     finally:
         red.stop()  # never leave the camera recording, whatever ended the job
     return (f"{n} pass(es) recorded, {min(took):.1f}–{max(took):.1f} s each "

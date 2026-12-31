@@ -91,13 +91,41 @@ class _Shot(BaseModel):
 
 
 class RotatorPlan(_Shot):
-    """Turn the subject between slider passes: divisions passes, evenly spread over 360°."""
-    divisions: int = Field(1, ge=1, le=3600)  # 1 = no turning; the rotator is not needed
-    direction: Literal[1, -1] = 1
+    """Turn the subject between slider passes.
+
+    full: divisions passes evenly spread over 360°, starting wherever the rotator is.
+    range: divisions passes from start_deg to stop_deg (both included), turning in direction.
+    Angles are from the rotator's zero, as the page shows them (after Reverse direction).
+    """
+    mode: Literal["full", "range"] = "full"
+    divisions: int = Field(1, ge=1, le=3600)  # number of passes; full: 1 = no turning, rotator not needed
+    start_deg: float = Field(0, ge=0, le=360)
+    stop_deg: float = Field(0, ge=0, le=360)
+    direction: Literal[1, -1] = 1             # 1 = clockwise as the page shows it
     velocity: float = Field(5, gt=0)          # RPM
     accel: float = Field(10, gt=0)            # rev/s²
     settle_s: float = Field(1, ge=0, le=600)  # after each turn, before the next pass
-    finish_revolution: bool = True            # after the last pass, turn on to where it started
+    finish_revolution: bool = True            # after the last pass: full, turn on round; range, back to start
+
+    @property
+    def span_deg(self) -> float:
+        """Degrees turned from the first pass to the last."""
+        if self.mode == "full":
+            return 360 - 360 / self.divisions
+        return (self.direction * (self.stop_deg - self.start_deg)) % 360
+
+    @property
+    def uses_rotator(self) -> bool:
+        return self.mode == "range" or self.divisions > 1
+
+    @model_validator(mode="after")
+    def _check_range(self):
+        if self.mode == "range":
+            if self.divisions < 2:
+                raise ValueError("an angle range needs at least 2 passes (start and stop)")
+            if self.span_deg == 0:
+                raise ValueError("start and stop angles must differ")
+        return self
 
 
 class SmsShot(_Shot):

@@ -219,7 +219,7 @@ def test_rotator_test_turns_through_the_passes(client, rig):
     r = client.post("/api/rotator/test", json=ROT | {"divisions": 4, "direction": -1})
     assert r.status_code == 200, r.json()
     s = finished()
-    assert s["done"] == 4 and "4 passes of 90°" in s["message"]
+    assert s["done"] == 4 and "4 passes, 90° apart" in s["message"]
     turns = [c for c in rig["rotator"].log if c.startswith("P=")]
     assert turns == ["P=-650", "P=-1400", "P=-2150", "P=-2900"]  # 3000 counts per turn, from 100
     assert not any(c.startswith("P=") for c in rig["slider"].log)
@@ -335,3 +335,39 @@ def test_continuous_goes_to_the_run_up_at_return_speed(client, rig, monkeypatch)
     finished()
     rpm = [(p, round(v / V_PER_RPM)) for p, v in slide.moves]
     assert rpm == [(plan["run_from"], 300), (plan["run_to"], 60)] * 2
+
+
+def test_angle_range_targets():
+    r = RotatorPlan(mode="range", start_deg=17, stop_deg=126, divisions=5)
+    # 3600 counts per turn: 10 counts a degree; 109° in 4 steps of 27.25°
+    assert rotation_targets(0, 3600, r) == [170, 442, 715, 988, 1260, 170]
+    # Two turns further on, it uses the start angle on the turn it is on, not two turns back
+    assert rotation_targets(7300, 3600, r)[0] == 7370
+    # Counter-clockwise from 126° to 17° is 109°; clockwise the same way round is 251°
+    ccw = RotatorPlan(mode="range", start_deg=126, stop_deg=17, divisions=2, direction=-1, finish_revolution=False)
+    assert rotation_targets(0, 3600, ccw) == [1260, 170, 170]
+    cw = RotatorPlan(mode="range", start_deg=126, stop_deg=17, divisions=2, finish_revolution=False)
+    assert rotation_targets(0, 3600, cw) == [1260, 3770, 3770]
+    # Across zero: 350° to 10° clockwise is 20°
+    assert rotation_targets(0, 3600, RotatorPlan(mode="range", start_deg=350, stop_deg=10, divisions=3))[:3] == [-100, 0, 100]
+    # Reverse direction flips the counts, not the angles
+    assert rotation_targets(0, 3600, r, reverse=True)[:2] == [-170, -442]
+
+
+def test_angle_range_must_be_a_range():
+    for bad in ({"start_deg": 40, "stop_deg": 40, "divisions": 3}, {"start_deg": 0, "stop_deg": 90, "divisions": 1}):
+        with pytest.raises(ValueError):
+            RotatorPlan(mode="range", **bad)
+
+
+def test_sms_over_an_angle_range(client, rig, monkeypatch):
+    monkeypatch.setitem(routes.rotator_settings, "counts_per_rev", 3600)
+    rig["rotator"].pos = rig["rotator"].target = 3700  # one turn plus 10°
+    rot = ROT | {"mode": "range", "start_deg": 17, "stop_deg": 126, "divisions": 3, "finish_revolution": False}
+    plan = client.post("/api/shots/sms/plan", json=FAST | {"start": 0, "stop": 1000, "photos": 2, "rotator": rot}).json()
+    assert (plan["passes"], plan["degrees_per_pass"], plan["span_deg"]) == (3, 54.5, 109)
+    assert client.post("/api/shots/sms/start", json=FAST | {"start": 0, "stop": 1000, "photos": 2, "rotator": rot}).status_code == 200
+    s = finished()
+    assert s["done"] == 6
+    turns = [c for c in rig["rotator"].log if c.startswith("P=")]
+    assert turns == ["P=3770", "P=4315", "P=4860"]  # to 17° first, then 71.5° and 126°
